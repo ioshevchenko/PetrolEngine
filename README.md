@@ -72,3 +72,20 @@ target_link_libraries(my_module PRIVATE PetrolEngine::Engine)
 
 Optional build switches: `-DPETROL_ENABLE_CSHARP=OFF` and `-DPETROL_ENABLE_RMLUI=OFF`
 for minimal/headless configurations.
+
+## Running
+
+Common CLI options:
+
+- `--list-modules` — list discovered dynamic C++ module manifests
+- `--list-modes` — list discovered game modes (local and module-provided)
+- `--list-mounts` — list detected game mounts
+- `--mode <id|path>` — launch a specific game mode by id or manifest path
+- `--module-dir <dir>` — add an extra search directory for dynamic modules
+- `--csharp-overlay <dll>` — attach a C# overlay assembly to the active runtime
+- `--language <lang>` — override automatic platform/OS language detection
+
+## License
+
+Licensed under the [MIT License](LICENSE). Third-party submodules and external SDKs
+retain their own licenses.
