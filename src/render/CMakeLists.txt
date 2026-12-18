@@ -48,8 +48,6 @@ add_library(${PROJECT_NAME}.Render SHARED
         AnimationStateMachine.hpp
         StateInstance.cpp
         StateInstance.hpp
-        Shader/RenderTemplateTable.cpp
-        Shader/RenderTemplateTable.hpp
         Shader/ShaderCache.cpp
         Shader/ShaderCache.hpp
         Shader/ShaderDesc.cpp

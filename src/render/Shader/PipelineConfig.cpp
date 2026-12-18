@@ -59,7 +59,6 @@ namespace render::shader {
             p.renderStates = node.attribute("render_states").as_string("opaque");
             p.topology = node.attribute("topology").as_string("triangle_strip");
 
-            p.templateName = node.attribute("template").as_string();
             p.kind    = node.attribute("kind").as_string("gui_quad");
             p.cbuffer = node.attribute("cbuffer").as_string();
 
@@ -79,39 +78,13 @@ namespace render::shader {
                 p.inputLayout.push_back(e);
             }
 
-            std::string pipeName = node.attribute("name").as_string();
-            if (!p.templateName.empty())
-                m_templateToPipeline[p.templateName] = pipeName;
+            const std::string pipeName = node.attribute("name").as_string();
             m_pipelines[pipeName] = p;
         }
 
-        for (auto node : root.child("categories").children("category")) {
-            CategoryDesc c;
-            c.module = node.attribute("module").as_string();
-
-            for (auto t : node.children("technique")) {
-                TechniqueDesc td;
-                td.renderStates = t.attribute("render_states").as_string("opaque");
-                c.techniques[t.attribute("name").as_string()] = td;
-            }
-
-            for (auto s : node.children("sampler"))
-                c.samplers[s.attribute("variable").as_string()] =
-                    s.attribute("preset").as_string();
-
-            for (auto fo : node.children("flag_override")) {
-                FlagOverride f;
-                f.renderStates = fo.attribute("render_states").as_string("");
-                f.cullMode     = fo.attribute("cull_mode").as_string("");
-                c.flagOverrides[fo.attribute("flag").as_string()] = f;
-            }
-
-            m_categories[node.attribute("name").as_string()] = c;
-        }
-
-        std::printf("[PipelineConfig] Loaded %zu pipelines, %zu categories, "
+        std::printf("[PipelineConfig] Loaded %zu pipelines, "
                     "%zu render presets, %zu sampler presets\n",
-                    m_pipelines.size(), m_categories.size(),
+                    m_pipelines.size(),
                     m_renderStatePresets.size(), m_samplerPresets.size());
         return true;
     }
@@ -129,16 +102,6 @@ namespace render::shader {
     const PipelineDesc* PipelineConfig::pipeline(const std::string& name) const {
         auto it = m_pipelines.find(name);
         return it != m_pipelines.end() ? &it->second : nullptr;
-    }
-
-    const CategoryDesc* PipelineConfig::category(const std::string& name) const {
-        auto it = m_categories.find(name);
-        return it != m_categories.end() ? &it->second : nullptr;
-    }
-
-    const std::string* PipelineConfig::pipelineForTemplate(const std::string& templateName) const {
-        auto it = m_templateToPipeline.find(templateName);
-        return it != m_templateToPipeline.end() ? &it->second : nullptr;
     }
 
 }

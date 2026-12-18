@@ -30,7 +30,7 @@ namespace render::shader {
         float slopeBias       = 0.f;
     };
 
-    // Legacy alias kept for pipelines.xml and the temporary Diesel category adapter.
+    // Alias kept for pipelines.xml render-state preset parsing.
     using RenderStatePreset = RenderStateDesc;
 
     struct InputElement {
@@ -48,7 +48,6 @@ namespace render::shader {
         std::unordered_map<std::string, std::string> samplers;
         std::unordered_map<std::string, std::string> variables;
         std::vector<InputElement> inputLayout;
-        std::string templateName;
         // "kind" classifies how the pipeline is driven so call sites can validate a
         // template-resolved pipeline is theirs to use ("gui_quad" = procedural 4-vertex
         // quad sharing the GUI Constants buffer; "vb" = needs a vertex buffer).
@@ -59,42 +58,20 @@ namespace render::shader {
         std::string cbuffer;
     };
 
-    struct TechniqueDesc {
-        std::string renderStates;
-    };
-
-    struct FlagOverride {
-        std::string renderStates;
-        std::string cullMode;
-    };
-
-    struct CategoryDesc {
-        std::string module;
-        std::unordered_map<std::string, TechniqueDesc> techniques;
-        std::unordered_map<std::string, std::string> samplers;
-        std::unordered_map<std::string, FlagOverride> flagOverrides;
-    };
-
     class PipelineConfig {
     public:
-        bool load(const std::filesystem::path& jsonPath);
+        bool load(const std::filesystem::path& xmlPath);
 
         const SamplerPreset* samplerPreset(const std::string& name) const;
         const RenderStatePreset* renderStatePreset(const std::string& name) const;
         const PipelineDesc* pipeline(const std::string& name) const;
-        const CategoryDesc* category(const std::string& name) const;
 
         const auto& pipelines() const { return m_pipelines; }
-        const auto& categories() const { return m_categories; }
-
-        const std::string* pipelineForTemplate(const std::string& templateName) const;
 
     private:
         std::unordered_map<std::string, SamplerPreset> m_samplerPresets;
         std::unordered_map<std::string, RenderStatePreset> m_renderStatePresets;
         std::unordered_map<std::string, PipelineDesc> m_pipelines;
-        std::unordered_map<std::string, CategoryDesc> m_categories;
-        std::unordered_map<std::string, std::string> m_templateToPipeline;
     };
 
 }

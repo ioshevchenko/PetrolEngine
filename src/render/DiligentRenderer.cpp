@@ -417,19 +417,6 @@ namespace render {
                     shaderDir.string().c_str(), cacheDir.string().c_str(), moduleRoots.size());
     }
 
-    void DiligentRenderer::loadTemplateDB(uint64_t pathHash, uint64_t extHash) {
-        auto* pm = core::manager::PackageManager::instance();
-        auto bytes = pm->read(pathHash, extHash);
-        if (!bytes || bytes->empty()) {
-            std::printf("[render] loadTemplateDB: no data for hash %016llx\n",
-                        static_cast<unsigned long long>(pathHash));
-            return;
-        }
-        if (m_shaderManager) {
-            m_shaderManager->loadTemplateDB(std::span<const uint8_t>(bytes->data(), bytes->size()));
-        }
-    }
-
     static std::string hexHash(uint64_t value) {
         char buf[17];
         std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(value));
@@ -577,7 +564,7 @@ namespace render {
         cached.legacy = desc->legacy;
         cached.blended = desc->hasInlineRenderStates && desc->inlineRenderStates.blendEnable;
 
-        // Legacy flat template (Text, VertexColorTextured, ...) -> mapped builtin PSO.
+        // Flat template (Text, VertexColorTextured, ...) -> mapped builtin PSO.
         if (desc->legacy && !desc->legacyBuiltinPipeline.empty()) {
             auto* builtin = m_shaderManager->builtinPSO(desc->legacyBuiltinPipeline);
             if (!builtin || !builtin->pso) return nullptr;
@@ -668,8 +655,8 @@ namespace render {
         static const std::vector<std::pair<std::string, std::string>> noTextures;
         const auto& textures = material.textures ? *material.textures : noTextures;
 
-        if (cached.legacy) {
-            // Preserve the pre-Stage-1 Diesel binding heuristics and MaterialConstants layout.
+        if (cached.desc.legacyKeywordFallback) {
+            // Preserve the legacy keyword-based texture binding and MaterialConstants layout.
             for (auto stage : {Diligent::SHADER_TYPE_VERTEX, Diligent::SHADER_TYPE_PIXEL}) {
                 const Diligent::Uint32 n = srb->GetVariableCount(stage);
                 for (Diligent::Uint32 i = 0; i < n; ++i) {
@@ -1180,23 +1167,14 @@ namespace render {
             cb->viewport = {static_cast<float>(sc.Width), static_cast<float>(sc.Height)};
         }
 
-        // Pick a pipeline by render_template if one is registered for it (e.g.
-        // "VertexColorTexturedRadial" -> bitmap_radial). Only accept a gui_quad pipeline:
-        // the template map also holds VB pipelines (text, vertex_color_textured) that have
-        // no shared CB / g_Texture and would crash this procedural-quad path. Anything else
-        // falls back to the standard bitmap shader.
-        const auto& cfg = m_shaderManager->config();
+        // Pick a specialized procedural-quad pipeline for the known radial variant.
+        // Anything else uses the standard bitmap shader.
         std::string pipeName = guiPipeline(wrap ? "bitmap_wrap" : "bitmap");
         // blend_mode picks a PSO with the matching blend state (the bitmap shader is shared).
         if (blend == BlendMode::Add) pipeName += "_add";
         else if (blend == BlendMode::Mul) pipeName += "_mul";
-        if (!renderTemplate.empty()) {
-            if (auto* mapped = cfg.pipelineForTemplate(renderTemplate)) {
-                const auto* pd = cfg.pipeline(*mapped);
-                if (pd && pd->kind == "gui_quad")
-                    pipeName = *mapped;
-            }
-        }
+        if (renderTemplate == "VertexColorTexturedRadial")
+            pipeName = "bitmap_radial";
         auto* bp = m_shaderManager->builtinPSO(pipeName);
         if (!bp || !bp->pso)   // blend/template pipeline not built — fall back to plain bitmap
             bp = m_shaderManager->builtinPSO(guiPipeline(wrap ? "bitmap_wrap" : "bitmap"));

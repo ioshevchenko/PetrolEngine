@@ -100,10 +100,12 @@ namespace render::shader {
         std::vector<TextureSlotDesc> textures;
         MaterialParamsDesc materialParams;
 
-        // Temporary Stage-1 adapter metadata. Legacy descriptors keep the old Diesel
-        // binding heuristics and MaterialConstants layout; builtinPipeline maps the old
-        // flat templates (Text/VertexColorTextured) to their existing builtin PSO.
+        // Compatibility metadata for external legacy format resolvers. `legacy` selects
+        // the legacy 240-byte MaterialConstants layout; `legacyKeywordFallback` selects
+        // keyword-based texture binding; legacyBuiltinPipeline maps flat UI templates to
+        // a builtin core PSO.
         bool legacy = false;
+        bool legacyKeywordFallback = false;
         std::string legacyBuiltinPipeline;
     };
 

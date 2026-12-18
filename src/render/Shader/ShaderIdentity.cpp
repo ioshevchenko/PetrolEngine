@@ -12,7 +12,8 @@ namespace render::shader {
     namespace {
         bool isFingerprintSource(const std::filesystem::path& path) {
             const auto ext = path.extension().string();
-            if (ext == ".slang" || ext == ".h" || ext == ".hpp") return true;
+            if (ext == ".slang" || ext == ".slangh" || ext == ".hlsl" ||
+                ext == ".h" || ext == ".hpp") return true;
             const auto filename = path.filename().string();
             return filename == "shaders.json" || filename == "pipelines.xml";
         }

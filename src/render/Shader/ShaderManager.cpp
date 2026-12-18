@@ -29,11 +29,6 @@ namespace render::shader {
         return m_config.load(configPath);
     }
 
-    bool ShaderManager::loadTemplateDB(std::span<const uint8_t> data) {
-        const bool loaded = decodeRenderTemplateData(data, m_templateDB);
-        if (loaded) m_descCache.clear();
-        return loaded;
-    }
 
     bool ShaderManager::loadShaderDescriptors() {
         m_descRegistry.clear();
@@ -167,32 +162,6 @@ namespace render::shader {
         return ::render::shader::descriptorCacheKey(query);
     }
 
-    std::optional<MaterialShaderDesc> ShaderManager::buildLegacyShaderDesc(uint64_t templateHash) const {
-        const auto* tmpl = m_templateDB.find(templateHash);
-        if (!tmpl) return std::nullopt;
-
-        MaterialShaderDesc desc;
-        desc.name = tmpl->fullName;
-        desc.rootId = "core";
-        desc.legacy = true;
-        if (const auto* rs = resolveStatesForTemplate(*tmpl)) {
-            desc.hasInlineRenderStates = true;
-            desc.inlineRenderStates = *rs;
-        }
-        if (const auto* cat = m_config.category(tmpl->category)) {
-            desc.module = cat->module;
-            desc.vertexEntry = "vertexMain";
-            desc.fragmentEntry = "fragmentMain";
-            desc.specializations = resolveSpecializations(tmpl->category, tmpl->featureFlags);
-            return desc;
-        }
-        if (const auto* pipeName = m_config.pipelineForTemplate(tmpl->category)) {
-            desc.legacyBuiltinPipeline = *pipeName;
-            return desc;
-        }
-        return std::nullopt;
-    }
-
     const MaterialShaderDesc* ShaderManager::resolveMaterialShader(const ShaderDescQuery& query) {
         const std::string key = descriptorCacheKey(query);
         if (const auto it = m_descCache.find(key); it != m_descCache.end())
@@ -217,26 +186,20 @@ namespace render::shader {
         } else if (query.legacyTemplateHash != 0) {
             if (resolveShaderDescFromResolvers(query, desc)) {
                 found = true;
-            } else if (auto legacy = buildLegacyShaderDesc(query.legacyTemplateHash)) {
-                desc = std::move(*legacy);
-                found = true;
             }
         }
         if (!found) return nullptr;
 
-        if (!desc.legacy) {
-            // Apply all matching flag variants to a stable, cacheable descriptor.
-            desc.defines = effectiveShaderDefines(desc, query.flags);
-            desc.inlineRenderStates = resolveShaderRenderStates(desc, query.flags, &m_config);
-            desc.hasInlineRenderStates = true;
-            desc.variants.clear();
-        }
+        // Apply all matching flag variants to a stable, cacheable descriptor.
+        desc.defines = effectiveShaderDefines(desc, query.flags);
+        desc.inlineRenderStates = resolveShaderRenderStates(desc, query.flags, &m_config);
+        desc.hasInlineRenderStates = true;
+        desc.variants.clear();
 
         auto [it, inserted] = m_descCache.emplace(key, std::move(desc));
         (void)inserted;
         return &it->second;
     }
-
     bool ShaderManager::validateMaterialParams(const MaterialShaderDesc& desc,
                                                Diligent::IShader* vs,
                                                Diligent::IShader* ps,
@@ -398,14 +361,6 @@ namespace render::shader {
                                              : 0;
         std::printf("[ShaderManager] Created material PSO '%s'\n", desc.name.c_str());
         return result;
-    }
-
-    std::optional<MaterialPSOResult> ShaderManager::createMaterialPSO(const RenderTemplate& tmpl,
-                                                                       bool skinned) {
-        const uint64_t hash = core::math::Hash64::hashString(tmpl.fullName, 0);
-        const auto* desc = resolveMaterialShader({ "", hash, {} });
-        if (!desc) return std::nullopt;
-        return createMaterialPSO(*desc, skinned);
     }
 
     // --- Render state application ---
@@ -639,85 +594,6 @@ namespace render::shader {
     BuiltinPSO* ShaderManager::builtinPSO(const std::string& name) {
         auto it = m_builtinPSOs.find(name);
         return it != m_builtinPSOs.end() ? &it->second : nullptr;
-    }
-
-    // --- Template -> render states resolution (temporary Diesel adapter) ---
-
-    const RenderStatePreset* ShaderManager::resolveStatesForTemplate(
-        const RenderTemplate& tmpl, const std::string& technique) const
-    {
-        auto* cat = m_config.category(tmpl.category);
-        if (!cat) return m_config.renderStatePreset("opaque");
-
-        std::string statesName;
-        auto techIt = cat->techniques.find(technique);
-        if (techIt != cat->techniques.end())
-            statesName = techIt->second.renderStates;
-        else
-            statesName = "opaque";
-
-        for (auto& flag : tmpl.featureFlags) {
-            auto ovIt = cat->flagOverrides.find(flag);
-            if (ovIt != cat->flagOverrides.end() && !ovIt->second.renderStates.empty())
-                statesName = ovIt->second.renderStates;
-        }
-
-        return m_config.renderStatePreset(statesName);
-    }
-
-    // --- Specialization resolution (temporary Diesel adapter) ---
-
-    std::string ShaderManager::resolveMaterialType(const std::vector<std::string>& flags) {
-        bool hasDiffuse   = std::find(flags.begin(), flags.end(), "DIFFUSE_TEXTURE") != flags.end()
-                         || std::find(flags.begin(), flags.end(), "DIFFUSE0_TEXTURE") != flags.end();
-        bool hasNormal    = std::find(flags.begin(), flags.end(), "NORMALMAP") != flags.end();
-        bool hasOpacity   = std::find(flags.begin(), flags.end(), "OPACITY_TEXTURE") != flags.end();
-        bool hasGSMA      = std::find(flags.begin(), flags.end(), "GSMA_TEXTURE") != flags.end();
-        bool hasTint      = std::find(flags.begin(), flags.end(), "SIMPLE_TINT") != flags.end();
-        bool hasSelfIllum = std::find(flags.begin(), flags.end(), "SELF_ILLUMINATION") != flags.end();
-
-        if (hasSelfIllum && hasDiffuse) return "EmissiveMaterial";
-        if (hasTint && hasDiffuse)      return "TintedDiffuseMaterial";
-        if (hasGSMA && hasNormal && hasDiffuse) return "PBRMaterial";
-        if (hasOpacity && hasNormal && hasDiffuse) return "DiffuseNormalOpacityMaterial";
-        if (hasOpacity && hasDiffuse) return "DiffuseOpacityMaterial";
-        if (hasNormal && hasDiffuse) return "DiffuseNormalMaterial";
-        if (hasDiffuse) return "DiffuseMaterial";
-        return "FlatMaterial";
-    }
-
-    std::string ShaderManager::resolveLightingType(const std::vector<std::string>& flags) {
-        bool hasGSMA  = std::find(flags.begin(), flags.end(), "GSMA_TEXTURE") != flags.end();
-        bool hasGloss = std::find(flags.begin(), flags.end(), "GLOSS_FROM_SPEC") != flags.end();
-        return (hasGSMA || hasGloss) ? "SpecularLighting" : "SimpleLighting";
-    }
-
-    std::string ShaderManager::resolveTransformType(const std::vector<std::string>& flags) {
-        if (std::find(flags.begin(), flags.end(), "VEGETATION_BENDING") != flags.end())
-            return "VegetationTransform";
-        if (std::find(flags.begin(), flags.end(), "CAMERA_FACING_BILLBOARD") != flags.end())
-            return "BillboardTransform";
-        return "StandardTransform";
-    }
-
-    std::vector<TypeSpecialization> ShaderManager::resolveSpecializations(
-        const std::string& category,
-        const std::vector<std::string>& featureFlags)
-    {
-        std::vector<TypeSpecialization> specs;
-        specs.push_back({"TMaterial", resolveMaterialType(featureFlags)});
-
-        if (category == "generic") {
-            specs.push_back({"TLighting", resolveLightingType(featureFlags)});
-            specs.push_back({"TTransform", resolveTransformType(featureFlags)});
-            specs.push_back({"TOpacity",
-                std::find(featureFlags.begin(), featureFlags.end(), "ALPHA_MASKED")
-                    != featureFlags.end() ? "AlphaMaskDefault" : "NoOpacity"});
-        } else if (category == "opacity" || category == "generic_customizable" || category == "landscape") {
-            specs.push_back({"TLighting", resolveLightingType(featureFlags)});
-        }
-
-        return specs;
     }
 
 }

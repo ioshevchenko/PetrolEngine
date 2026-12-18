@@ -31,8 +31,7 @@
 
     <pipelines>
         <!-- kind="gui_quad": procedural 4-vertex quad, shares the GUI "Constants" buffer
-             (cbuffer="shared"). kind="vb": needs a vertex buffer. drawBitmap only routes a
-             render_template to a pipeline when it is gui_quad. -->
+             (cbuffer="shared"). kind="vb": needs a vertex buffer. -->
         <pipeline name="rect" kind="gui_quad" cbuffer="shared" module="engine/rect" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip"/>
 
         <pipeline name="bitmap" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip">
@@ -79,7 +78,7 @@
             <variable resource="g_Texture" type="dynamic"/>
         </pipeline>
 
-        <pipeline name="bitmap_radial" kind="gui_quad" cbuffer="shared" template="VertexColorTexturedRadial" module="engine/bitmap_radial" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip">
+        <pipeline name="bitmap_radial" kind="gui_quad" cbuffer="shared" module="engine/bitmap_radial" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip">
             <sampler resource="g_Texture" preset="linear_clamp"/>
             <variable resource="g_Texture" type="dynamic"/>
         </pipeline>
@@ -97,13 +96,11 @@
             <input index="2" components="2" type="float32"/>
             <!-- bone index (1x u32) + bone weights (4x f32): unused by mesh.slang but REQUIRED so
                  the stride matches the 52-byte Vertex that Mesh.cpp always emits (skinned & rigid
-                 alike). This builtin is the fallback PSO for material templates missing from the
-                 templateDB (e.g. solid_mask masks); a 32-byte stride here misreads every vertex
-                 past position and explodes the mesh. 12+12+8+4+16 = 52. -->
+                 alike). 12+12+8+4+16 = 52. -->
             <input index="3" components="1" type="float32"/>
             <input index="4" components="4" type="float32"/>
         </pipeline>
-        <pipeline name="text" kind="vb" cbuffer="ortho" template="Text" module="engine/text"
+        <pipeline name="text" kind="vb" cbuffer="ortho" module="engine/text"
                   vs_entry="vertexMain" ps_entry="fragmentMain"
                   render_states="gui" topology="triangle_list">
             <sampler resource="diffuse_texture" preset="linear_wrap"/>
@@ -112,7 +109,7 @@
             <input index="1" components="4" type="float32"/>
             <input index="2" components="2" type="float32"/>
         </pipeline>
-        <pipeline name="text_depth" kind="vb" cbuffer="ortho" template="Text" module="engine/text"
+        <pipeline name="text_depth" kind="vb" cbuffer="ortho" module="engine/text"
                   vs_entry="vertexMain" ps_entry="fragmentMain"
                   render_states="gui_depth" topology="triangle_list">
             <sampler resource="diffuse_texture" preset="linear_wrap"/>
@@ -121,9 +118,9 @@
             <input index="1" components="4" type="float32"/>
             <input index="2" components="2" type="float32"/>
         </pipeline>
-        <!-- cbuffer="" : the flat-template path (getOrCreateMaterialPSO) gives this its own
-             per-instance CB + SRB, so the renderer must not bind a shared one here. -->
-        <pipeline name="vertex_color_textured" kind="vb" template="VertexColorTextured" module="engine/text"
+        <!-- cbuffer="" : the flat-template path gives this its own per-instance CB + SRB,
+             so the renderer must not bind a shared one here. -->
+        <pipeline name="vertex_color_textured" kind="vb" module="engine/text"
                   vs_entry="vertexMain" ps_entry="fragmentMain"
                   render_states="transparent_no_cull" topology="triangle_list">
             <sampler resource="diffuse_texture" preset="linear_wrap"/>
@@ -134,58 +131,5 @@
         </pipeline>
     </pipelines>
 
-    <categories>
-        <category name="generic" module="generic">
-            <technique name="default" render_states="opaque"/>
-            <technique name="shadow_caster" render_states="shadow"/>
-            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
-            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
-            <sampler variable="gsma_texture" preset="aniso_wrap"/>
-            <sampler variable="opacity_texture" preset="aniso_wrap"/>
-            <sampler variable="emissive_texture" preset="aniso_wrap"/>
-            <flag_override flag="TRANSPARENT" render_states="transparent"/>
-            <flag_override flag="DOUBLE_SIDED" cull_mode="none"/>
-        </category>
 
-        <category name="generic_customizable" module="generic_customizable">
-            <technique name="default" render_states="opaque"/>
-            <technique name="shadow_caster" render_states="shadow"/>
-            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
-            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
-        </category>
-
-        <category name="decal" module="decal">
-            <technique name="default" render_states="transparent"/>
-            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
-            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
-            <sampler variable="opacity_texture" preset="aniso_wrap"/>
-        </category>
-
-        <category name="effect" module="effect">
-            <technique name="default" render_states="transparent"/>
-            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
-            <flag_override flag="BLEND_ADD" render_states="additive"/>
-            <flag_override flag="BLEND_MUL" render_states="additive"/>
-            <flag_override flag="DOUBLE_SIDED" render_states="additive_no_cull"/>
-        </category>
-
-        <category name="opacity" module="opacity">
-            <technique name="default" render_states="transparent"/>
-            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
-            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
-            <sampler variable="opacity_texture" preset="aniso_wrap"/>
-        </category>
-
-        <category name="gui" module="gui">
-            <technique name="default" render_states="gui"/>
-            <sampler variable="diffuse_texture" preset="linear_clamp"/>
-        </category>
-
-        <category name="landscape" module="landscape">
-            <technique name="default" render_states="opaque"/>
-            <technique name="shadow_caster" render_states="shadow"/>
-            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
-            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
-        </category>
-    </categories>
 </shader_system>

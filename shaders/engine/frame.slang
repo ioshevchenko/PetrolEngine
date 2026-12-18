@@ -6,10 +6,8 @@
 // C++ side layout: render::FrameConstants (DiligentRenderer.cpp).
 // All values are row-vector friendly matrices, matching the rest of the engine.
 //
-// Keep this layout stable: Stage 1 shaders (engine/standard and future
-// modules/<id>/shaders/*.slang) rely on these exact offsets. Legacy Diesel
-// category shaders declare their own PerFrame buffers and are intentionally
-// left unchanged.
+// Keep this layout stable: engine/standard and module shaders under
+// modules/<id>/shaders/*.slang rely on these exact offsets.
 
 module frame;
 

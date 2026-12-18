@@ -117,7 +117,6 @@ namespace render {
         void initShaderSystem(const std::filesystem::path& shaderDir,
                               const std::filesystem::path& cacheDir,
                               const std::vector<std::filesystem::path>& moduleShaderDirs = {});
-        void loadTemplateDB(uint64_t pathHash, uint64_t extHash);
 
         void clear(const core::Color &color) override;
 

@@ -68,12 +68,12 @@ namespace render::shader {
         const ShaderRoot* ownRoot = findRoot(rootId);
         if (!ownRoot) return nullptr;
 
+        // Core root is searched first so a module can never shadow an engine/* module.
         std::vector<std::string> searchPathStorage;
-        searchPathStorage.push_back(ownRoot->directory.string());
-        if (!m_coreRoot.empty() &&
-            std::find(searchPathStorage.begin(), searchPathStorage.end(), m_coreRoot) ==
-                searchPathStorage.end()) {
-            searchPathStorage.push_back(m_coreRoot);
+        if (!m_coreRoot.empty()) searchPathStorage.push_back(m_coreRoot);
+        if (std::find(searchPathStorage.begin(), searchPathStorage.end(),
+                      ownRoot->directory.string()) == searchPathStorage.end()) {
+            searchPathStorage.push_back(ownRoot->directory.string());
         }
         for (const auto& root : m_roots) {
             if (root.id == rootId || root.id == "core") continue;
