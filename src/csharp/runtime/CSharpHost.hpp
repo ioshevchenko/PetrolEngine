@@ -17,6 +17,7 @@ namespace csharp {
         void lateUpdate(float dt);
         void sessionReset();
         void shutdown();
+        [[nodiscard]] bool quitRequested() const;
 
     private:
         struct State;

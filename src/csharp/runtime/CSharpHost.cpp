@@ -199,6 +199,15 @@ namespace csharp {
             add("RequestReloadNative", [] {
                 nativeCall([](State& state) { state.reloadRequested = true; });
             });
+            add("RequestQuitNative", [] {
+                nativeCall([](State& state) { state.quitRequested = true; });
+            });
+            add("SetMouseCaptureNative", [](int32_t capture) {
+                nativeCall([capture](State&) {
+                    if (auto* system = input::InputSystem::instance())
+                        system->setWantMouseCapture(capture != 0);
+                });
+            });
             add("SpawnNative", [](const char* bytes, int32_t size, Vec3 pos) {
                 return nativeCall([&](State& state) -> uint64_t {
                     auto* world = core::Scene::instance();
@@ -659,6 +668,8 @@ namespace csharp {
         void unloadMode() {
             invoke("OnShutdown");
             closeUiDocuments();
+            if (auto* system = input::InputSystem::instance())
+                system->setWantMouseCapture(false);
             resetHandles();
             reloadRequested = false;
             mode.reset();
@@ -678,6 +689,7 @@ namespace csharp {
         uint32_t generation = nextGeneration();
         double fixedAccumulator = 0;
         bool reloadRequested = false;
+        bool quitRequested = false;
     };
 
     thread_local CSharpHost::State* CSharpHost::State::active = nullptr;
@@ -738,9 +750,15 @@ namespace csharp {
 
     void CSharpHost::sessionReset() {
         m_state->closeUiDocuments();
+        if (auto* system = input::InputSystem::instance())
+            system->setWantMouseCapture(false);
         m_state->resetHandles();
         m_state->fixedAccumulator = 0;
         m_state->invoke("OnSessionReset");
+    }
+
+    bool CSharpHost::quitRequested() const {
+        return m_state->quitRequested;
     }
 
     void CSharpHost::shutdown() {

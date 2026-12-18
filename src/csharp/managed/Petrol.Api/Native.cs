@@ -10,6 +10,8 @@ internal static unsafe class Native
 {
     private static delegate* unmanaged[Cdecl]<byte*, int, void> LogNative;
     private static delegate* unmanaged[Cdecl]<void> RequestReloadNative;
+    private static delegate* unmanaged[Cdecl]<void> RequestQuitNative;
+    private static delegate* unmanaged[Cdecl]<int, void> SetMouseCaptureNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, Vec3, ulong> SpawnNative;
     private static delegate* unmanaged[Cdecl]<ulong, int> IsAliveNative;
     private static delegate* unmanaged[Cdecl]<ulong, void> DestroyNative;
@@ -78,6 +80,7 @@ internal static unsafe class Native
     }
 
     internal static bool IsBound => LogNative != null && RequestReloadNative != null &&
+        RequestQuitNative != null && SetMouseCaptureNative != null &&
         IsAliveNative != null && DestroyNative != null && GetAllHandlesNative != null && GetNameNative != null &&
         GetRotationNative != null && SetRotationNative != null && PlayStateHashNative != null &&
         PlayRedirectNative != null && SetVarNative != null && GetStatesNative != null &&
@@ -104,6 +107,8 @@ internal static unsafe class Native
     }
 
     internal static void RequestReload() => RequestReloadNative();
+    internal static void RequestQuit() => RequestQuitNative();
+    internal static void SetMouseCapture(bool capture) => SetMouseCaptureNative(capture ? 1 : 0);
 
     internal static ulong Spawn(string path, Vec3 pos)
     {

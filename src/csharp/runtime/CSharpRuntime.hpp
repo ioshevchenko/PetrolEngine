@@ -17,6 +17,7 @@ namespace csharp {
         void start(const std::string& entrypoint) override;
         void tick(float dt, double, bool) override;
         void shutdown() override;
+        [[nodiscard]] bool quitRequested() const override { return m_scripts.quitRequested(); }
         [[nodiscard]] bool reloadAssembly() { return m_scripts.reloadAssembly(); }
 
     private:

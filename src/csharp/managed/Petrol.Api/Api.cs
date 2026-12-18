@@ -17,6 +17,7 @@ public static class Engine
 
     // The host applies the request before the next frame, after this callback returns.
     public static void RequestReload() => Native.RequestReload();
+    public static void RequestQuit() => Native.RequestQuit();
 }
 
 public static class Camera
@@ -38,6 +39,8 @@ public static class Input
     public static Vec3 GetMouseDelta() => Native.GetMouseDelta();
     public static bool IsKeyDown(string key) => Native.IsKeyDown(key);
     public static bool IsKeyPressed(string key) => Native.IsKeyPressed(key);
+    // Locks the cursor to the window in SDL relative mode and reports relative mouse motion.
+    public static void SetMouseCapture(bool capture) => Native.SetMouseCapture(capture);
 }
 
 public enum UiInputMode
