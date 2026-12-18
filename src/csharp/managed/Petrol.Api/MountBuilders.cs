@@ -7,6 +7,9 @@ namespace Petrol;
 public readonly record struct Vec2(float X, float Y);
 
 [StructLayout(LayoutKind.Sequential)]
+public readonly record struct Vec4(float X, float Y, float Z, float W);
+
+[StructLayout(LayoutKind.Sequential)]
 public readonly record struct BlendIndex4(uint X, uint Y, uint Z, uint W);
 
 [StructLayout(LayoutKind.Sequential)]
@@ -383,17 +386,27 @@ public sealed class TextureBuilder
     }
 }
 
+// A named material parameter (1..4 components) carried by the MAT2 material extension.
+public readonly record struct MaterialParameter(string Name, int Components, Vec4 Values);
+
 // Builds a canonical core::SceneAssetMaterial.
 public sealed class MaterialBuilder
 {
+    private const int MaxMaterialFlags = 256;
+    private const int MaxMaterialParameters = 256;
     private readonly List<KeyValuePair<string, string>> _textures = new();
+    private readonly List<string> _flags = new();
+    private readonly List<MaterialParameter> _parameters = new();
 
     public string Name { get; set; } = string.Empty;
     public ulong TemplateHash { get; set; }
+    public string Shader { get; set; } = string.Empty;
     public float Intensity { get; set; } = 1.0f;
     public float AlphaRef { get; set; } = 0.5f;
     public bool ColorPass { get; set; } = true;
     public IReadOnlyList<KeyValuePair<string, string>> Textures => _textures;
+    public IReadOnlyList<string> Flags => _flags;
+    public IReadOnlyList<MaterialParameter> Parameters => _parameters;
 
     public MaterialBuilder() { }
 
@@ -424,6 +437,54 @@ public sealed class MaterialBuilder
         return this;
     }
 
+    public MaterialBuilder SetShader(string shaderName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(shaderName);
+        Shader = shaderName;
+        return this;
+    }
+
+    public MaterialBuilder SetFlag(string flag)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(flag);
+        if (!_flags.Contains(flag))
+            _flags.Add(flag);
+        return this;
+    }
+
+    public MaterialBuilder AddFlag(string flag) => SetFlag(flag);
+
+    public MaterialBuilder SetParameter(string name, float value) =>
+        SetParameterCore(name, 1, new Vec4(value, 0f, 0f, 0f));
+
+    public MaterialBuilder SetParameter(string name, Vec2 value) =>
+        SetParameterCore(name, 2, new Vec4(value.X, value.Y, 0f, 0f));
+
+    public MaterialBuilder SetParameter(string name, Vec3 value) =>
+        SetParameterCore(name, 3, new Vec4(value.X, value.Y, value.Z, 0f));
+
+    public MaterialBuilder SetParameter(string name, Vec4 value) =>
+        SetParameterCore(name, 4, value);
+
+    private MaterialBuilder SetParameterCore(string name, int components, Vec4 values)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ResourceWire.RequireFinite(values.X, nameof(values.X));
+        ResourceWire.RequireFinite(values.Y, nameof(values.Y));
+        ResourceWire.RequireFinite(values.Z, nameof(values.Z));
+        ResourceWire.RequireFinite(values.W, nameof(values.W));
+        for (var i = 0; i < _parameters.Count; i++)
+        {
+            if (_parameters[i].Name == name)
+            {
+                _parameters[i] = new MaterialParameter(name, components, values);
+                return this;
+            }
+        }
+        _parameters.Add(new MaterialParameter(name, components, values));
+        return this;
+    }
+
     public MaterialBuilder SetIntensity(float intensity)
     {
         Intensity = intensity;
@@ -445,6 +506,7 @@ public sealed class MaterialBuilder
     internal void Validate()
     {
         ResourceWire.ValidateString(Name);
+        ResourceWire.ValidateString(Shader);
         ResourceWire.RequireFinite(Intensity, nameof(Intensity));
         ResourceWire.RequireFinite(AlphaRef, nameof(AlphaRef));
         if (_textures.Count > ResourceWire.MaxMaterialTextures)
@@ -453,6 +515,29 @@ public sealed class MaterialBuilder
         {
             ResourceWire.ValidateString(texture.Key);
             ResourceWire.ValidateString(texture.Value);
+        }
+        if (_flags.Count > MaxMaterialFlags)
+            throw new InvalidOperationException("Material has too many flags.");
+        foreach (var flag in _flags)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(flag);
+            ResourceWire.ValidateString(flag);
+        }
+        if (_parameters.Count > MaxMaterialParameters)
+            throw new InvalidOperationException("Material has too many parameters.");
+        foreach (var parameter in _parameters)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(parameter.Name);
+            ResourceWire.ValidateString(parameter.Name);
+            if (parameter.Components is < 1 or > 4)
+                throw new InvalidOperationException("Material parameter component count must be 1..4.");
+            ResourceWire.RequireFinite(parameter.Values.X, nameof(parameter.Values.X));
+            if (parameter.Components >= 2)
+                ResourceWire.RequireFinite(parameter.Values.Y, nameof(parameter.Values.Y));
+            if (parameter.Components >= 3)
+                ResourceWire.RequireFinite(parameter.Values.Z, nameof(parameter.Values.Z));
+            if (parameter.Components >= 4)
+                ResourceWire.RequireFinite(parameter.Values.W, nameof(parameter.Values.W));
         }
     }
 
@@ -470,6 +555,24 @@ public sealed class MaterialBuilder
         writer.Write(Intensity);
         writer.Write(AlphaRef);
         writer.Write((byte)(ColorPass ? 1 : 0));
+        if (!string.IsNullOrEmpty(Shader) || _flags.Count != 0 || _parameters.Count != 0)
+        {
+            writer.Write(new[] { (byte)'M', (byte)'A', (byte)'T', (byte)'2' });
+            ResourceWire.WriteString(writer, Shader);
+            writer.Write((uint)_flags.Count);
+            foreach (var flag in _flags)
+                ResourceWire.WriteString(writer, flag);
+            writer.Write((uint)_parameters.Count);
+            foreach (var parameter in _parameters)
+            {
+                ResourceWire.WriteString(writer, parameter.Name);
+                writer.Write((byte)parameter.Components);
+                writer.Write(parameter.Values.X);
+                if (parameter.Components >= 2) writer.Write(parameter.Values.Y);
+                if (parameter.Components >= 3) writer.Write(parameter.Values.Z);
+                if (parameter.Components >= 4) writer.Write(parameter.Values.W);
+            }
+        }
     }
 
     public BuiltResource Build() => ResourceWire.Serialize(ResourceType.Material, WriteBody);

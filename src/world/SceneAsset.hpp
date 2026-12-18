@@ -9,6 +9,7 @@
 
 #include "animation/AnimationTypes.hpp"
 #include "core/Idstring.hpp"
+#include "core/MaterialParam.hpp"
 #include "core/Math/Quaternion.hpp"
 #include "core/Math/Vector3.hpp"
 
@@ -51,6 +52,9 @@ namespace core {
     struct SceneAssetMaterial {
         Idstring name;
         uint64_t templateHash = 0; // render-template selector (format-neutral identity)
+        std::string shader;        // explicit neutral shader id (e.g. "source/unlit")
+        std::vector<std::string> flags; // shader variant flags (ALPHA_TEST, TRANSLUCENT, NO_CULL)
+        std::vector<core::MaterialParamValue> params;
         std::vector<std::pair<std::string, std::string>> textures; // slot -> resource path
         float intensity = 1.0f;
         float alphaRef = 0.5f;

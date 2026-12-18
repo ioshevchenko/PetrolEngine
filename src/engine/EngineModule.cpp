@@ -3,6 +3,7 @@
 #include "core/LaunchArguments.hpp"
 #include "core/Package/GameDiscovery.hpp"
 #include "core/Package/GameMountRegistry.hpp"
+#include "render/Shader/ShaderDesc.hpp"
 
 #include <algorithm>
 #include <string_view>
@@ -43,6 +44,7 @@ void EngineModuleRegistry::unregisterDiscoveryProvider(const OwnedDiscoveryProvi
 
 void EngineModuleRegistry::removeModuleContributions(std::string_view moduleId) const {
     if (moduleId.empty()) return;
+    render::shader::removeShaderDescResolversForOwner(moduleId);
     auto owned = [moduleId](const auto& entry) { return entry.ownerModule == moduleId; };
     std::erase_if(m_launchArgRegistrars, owned);
     std::erase_if(m_mountProviders, owned);

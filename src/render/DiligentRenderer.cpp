@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <span>
 
@@ -66,6 +67,17 @@ namespace render {
         Diligent::float4   CameraPos;   // .xyz
         Diligent::float4   LightDir;    // .xyz
         Diligent::float4   Params;      // .x = time, .y = intensity, .z = alpha_ref
+    };
+
+    // Mirrors shaders/engine/frame.slang (Stage-1 neutral contract, 256 bytes).
+    struct FrameConstants {
+        Diligent::float4x4 MVP;
+        Diligent::float4x4 World;
+        Diligent::float4x4 WorldIT;
+        Diligent::float4   CameraPos;   // xyz = camera world position
+        Diligent::float4   LightDir;    // xyz = primary light direction
+        Diligent::float4   Time;        // x = scene seconds
+        Diligent::float4   Params;      // x = intensity, y = alpha_ref
     };
 
     struct TextVertex {
@@ -346,9 +358,27 @@ namespace render {
     }
 
     void DiligentRenderer::initShaderSystem(const std::filesystem::path& shaderDir,
-                                             const std::filesystem::path& cacheDir) {
+                                             const std::filesystem::path& cacheDir,
+                                             const std::vector<std::filesystem::path>& moduleShaderDirs) {
+        std::vector<shader::ShaderRoot> roots;
+        roots.push_back({"core", shaderDir});
+        std::vector<std::pair<std::string, std::filesystem::path>> moduleRoots;
+        for (const auto& dir : moduleShaderDirs) {
+            std::error_code ec;
+            if (!std::filesystem::is_directory(dir, ec) || ec) continue;
+            std::string id = dir.parent_path().filename().string();
+            if (id.empty()) id = dir.filename().string();
+            if (id.empty() || id == "core") continue;
+            const bool duplicate = std::any_of(moduleRoots.begin(), moduleRoots.end(),
+                                               [&](const auto& entry) { return entry.first == id; });
+            if (!duplicate) moduleRoots.emplace_back(std::move(id), dir);
+        }
+        std::sort(moduleRoots.begin(), moduleRoots.end(),
+                  [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (auto& [id, dir] : moduleRoots) roots.push_back({std::move(id), std::move(dir)});
+
         m_shaderManager = std::make_unique<shader::ShaderManager>(
-            m_pDevice.RawPtr(), m_pSwapChain.RawPtr(), shaderDir, cacheDir);
+            m_pDevice.RawPtr(), m_pSwapChain.RawPtr(), std::move(roots), cacheDir);
 
         m_shaderManager->loadConfig(shaderDir / "pipelines.xml");
         m_shaderManager->createBuiltinPSOs();
@@ -361,25 +391,30 @@ namespace render {
             sd.MaxAnisotropy = 8;
             m_pDevice->CreateSampler(sd, &m_pMaterialSampler);
         }
-        {
-            const uint32_t white = 0xFFFFFFFFu;
+        auto makeFallback = [&](const char* name, uint32_t pixel,
+                                Diligent::RefCntAutoPtr<Diligent::ITextureView>& out) {
             Diligent::TextureDesc td;
-            td.Name = "WhiteFallback";
+            td.Name = name;
             td.Type = Diligent::RESOURCE_DIM_TEX_2D;
             td.Width = 1; td.Height = 1;
             td.Format = Diligent::TEX_FORMAT_RGBA8_UNORM;
             td.BindFlags = Diligent::BIND_SHADER_RESOURCE;
             td.Usage = Diligent::USAGE_IMMUTABLE;
             Diligent::TextureSubResData sub;
-            sub.pData = &white; sub.Stride = 4;
+            sub.pData = &pixel; sub.Stride = 4;
             Diligent::TextureData data; data.pSubResources = &sub; data.NumSubresources = 1;
             Diligent::RefCntAutoPtr<Diligent::ITexture> tex;
             m_pDevice->CreateTexture(td, &data, &tex);
-            if (tex) m_pWhiteTexView = tex->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
-        }
+            if (tex) out = tex->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+        };
+        // RGBA8 bytes are R,G,B,A in memory: 0xAABBGGRR packs (R,G,B,A).
+        makeFallback("WhiteFallback", 0xFFFFFFFFu, m_pWhiteTexView);
+        makeFallback("BlackFallback", 0xFF000000u, m_pBlackTexView);
+        makeFallback("FlatNormalFallback", 0xFFFF8080u, m_pFlatNormalTexView); // (128,128,255,255)
+        makeFallback("TransparentFallback", 0x00000000u, m_pTransparentTexView);
 
-        std::printf("[render] Shader system initialized: shaders=%s cache=%s\n",
-                    shaderDir.string().c_str(), cacheDir.string().c_str());
+        std::printf("[render] Shader system initialized: shaders=%s cache=%s moduleRoots=%zu\n",
+                    shaderDir.string().c_str(), cacheDir.string().c_str(), moduleRoots.size());
     }
 
     void DiligentRenderer::loadTemplateDB(uint64_t pathHash, uint64_t extHash) {
@@ -395,52 +430,160 @@ namespace render {
         }
     }
 
-    CachedPSO* DiligentRenderer::getOrCreateMaterialPSO(uint64_t templateHash, bool skinned) {
-        auto& cache = skinned ? m_skinnedMaterialPSOCache : m_materialPSOCache;
-        auto it = cache.find(templateHash);
-        if (it != cache.end())
-            return &it->second;
+    static std::string hexHash(uint64_t value) {
+        char buf[17];
+        std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(value));
+        return buf;
+    }
 
-        if (!m_shaderManager) return nullptr;
-
-        auto* tmpl = m_shaderManager->templateDB().find(templateHash);
-        if (!tmpl) return nullptr;
-
-        bool blended = false;
-        if (auto* rs = m_shaderManager->resolveStatesForTemplate(*tmpl)) blended = rs->blendEnable;
-
-        // Category-based template (generic:..., decal:..., etc.)
-        if (m_shaderManager->config().category(tmpl->category)) {
-            auto result = m_shaderManager->createMaterialPSO(*tmpl, skinned);
-            if (!result) return nullptr;
-
-            CachedPSO cached;
-            cached.blended = blended;
-            cached.pso = std::move(result->pso);
-            cached.srb = std::move(result->srb);
-
-            Diligent::BufferDesc cbDesc;
-            cbDesc.Name = "MaterialCB";
-            cbDesc.Size = sizeof(MaterialConstants);
-            cbDesc.Usage = Diligent::USAGE_DYNAMIC;
-            cbDesc.BindFlags = Diligent::BIND_UNIFORM_BUFFER;
-            cbDesc.CPUAccessFlags = Diligent::CPU_ACCESS_WRITE;
-            m_pDevice->CreateBuffer(cbDesc, nullptr, &cached.cb);
-
-            return &(cache[templateHash] = std::move(cached));
+    std::string DiligentRenderer::materialPSOKey(const MaterialDrawData& material) const {
+        if (!material.shader.empty()) {
+            std::string key = "shader:";
+            key += material.shader;
+            if (material.flags) {
+                auto flags = *material.flags;
+                std::sort(flags.begin(), flags.end());
+                flags.erase(std::unique(flags.begin(), flags.end()), flags.end());
+                for (const auto& flag : flags) {
+                    key += '|';
+                    key += flag;
+                }
+            }
+            return key;
         }
+        return "legacy:" + hexHash(material.legacyTemplateHash);
+    }
 
-        // Flat template (Text, VertexColorTextured, etc.) → mapped to builtin PSO
-        auto* pipeName = m_shaderManager->config().pipelineForTemplate(tmpl->category);
-        if (pipeName) {
-            auto* builtin = m_shaderManager->builtinPSO(*pipeName);
+    std::string DiligentRenderer::materialInstanceKey(const std::string& psoKey,
+                                                       const MaterialDrawData& material,
+                                                       bool skinned) {
+        std::string key = psoKey;
+        key += skinned ? "|sk:1" : "|sk:0";
+        auto appendFloat = [&](float value) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            key += ','; key += hexHash(bits);
+        };
+        key += "|i:"; appendFloat(material.intensity);
+        key += "|a:"; appendFloat(material.alphaRef);
+        if (material.textures) {
+            auto textures = *material.textures;
+            std::sort(textures.begin(), textures.end());
+            for (const auto& [slot, path] : textures) {
+                key += "|t:"; key += slot; key += '='; key += path;
+            }
+        }
+        if (material.params) {
+            auto params = *material.params;
+            std::sort(params.begin(), params.end(),
+                      [](const core::MaterialParamValue& a, const core::MaterialParamValue& b) {
+                          return a.name < b.name;
+                      });
+            for (const auto& param : params) {
+                key += "|p:"; key += param.name; key += '=';
+                key += std::to_string(param.components);
+                for (uint8_t i = 0; i < param.components && i < 4; ++i)
+                    appendFloat(param.values[i]);
+            }
+        }
+        return key;
+    }
+
+    Diligent::ITextureView* DiligentRenderer::fallbackTextureView(shader::TextureFallback fallback) const {
+        switch (fallback) {
+            case shader::TextureFallback::White: return m_pWhiteTexView.RawPtr();
+            case shader::TextureFallback::Black: return m_pBlackTexView.RawPtr();
+            case shader::TextureFallback::FlatNormal: return m_pFlatNormalTexView.RawPtr();
+            case shader::TextureFallback::Transparent: return m_pTransparentTexView.RawPtr();
+        }
+        return m_pWhiteTexView.RawPtr();
+    }
+
+    Diligent::ISampler* DiligentRenderer::getOrCreateSampler(const std::string& presetName) {
+        if (presetName.empty()) return m_pMaterialSampler.RawPtr();
+        if (const auto it = m_samplerCache.find(presetName); it != m_samplerCache.end())
+            return it->second.RawPtr();
+        if (!m_shaderManager) return m_pMaterialSampler.RawPtr();
+        Diligent::SamplerDesc desc;
+        if (!m_shaderManager->buildSamplerDesc(presetName, desc)) {
+            std::printf("[DiligentRenderer] Unknown sampler preset '%s'\n", presetName.c_str());
+            return m_pMaterialSampler.RawPtr();
+        }
+        Diligent::RefCntAutoPtr<Diligent::ISampler> sampler;
+        m_pDevice->CreateSampler(desc, &sampler);
+        if (!sampler) return m_pMaterialSampler.RawPtr();
+        const auto [it, inserted] = m_samplerCache.emplace(presetName, sampler);
+        (void)inserted;
+        return it->second.RawPtr();
+    }
+
+    void DiligentRenderer::fillMaterialParams(Diligent::IBuffer* paramsCb,
+                                              uint32_t bufferSize,
+                                              const shader::MaterialShaderDesc& desc,
+                                              const MaterialDrawData& material) {
+        if (!paramsCb || bufferSize == 0) return;
+        std::vector<uint8_t> bytes(bufferSize, 0);
+        for (const auto& field : desc.materialParams.fields) {
+            std::array<float, 4> values = field.defaultValue;
+            const core::MaterialParamValue* supplied = nullptr;
+            if (material.params) {
+                for (const auto& param : *material.params) {
+                    if (param.name == field.name) { supplied = &param; break; }
+                }
+            }
+            if (supplied) {
+                const uint8_t components = shader::materialParamComponents(field.type);
+                for (uint8_t i = 0; i < components && i < supplied->components && i < 4; ++i)
+                    values[i] = supplied->values[i];
+            } else if (field.name == "alphaRef") {
+                values[0] = material.alphaRef;
+            } else if (field.name == "intensity") {
+                values[0] = material.intensity;
+            }
+            const uint32_t size = shader::materialParamComponents(field.type) * 4u;
+            if (field.offset + size <= bufferSize &&
+                field.offset + size <= bytes.size()) {
+                std::memcpy(bytes.data() + field.offset, values.data(), size);
+            }
+        }
+        Diligent::MapHelper<uint8_t> mapped(m_pImmediateContext, paramsCb,
+                                             Diligent::MAP_WRITE, Diligent::MAP_FLAG_DISCARD);
+        if (bufferSize > 0) std::memcpy(&mapped[0], bytes.data(), bufferSize);
+    }
+
+    CachedPSO* DiligentRenderer::getOrCreateMaterialPSO(uint64_t templateHash, bool skinned) {
+        MaterialDrawData material;
+        material.legacyTemplateHash = templateHash;
+        return getOrCreateMaterialPSO(material, skinned);
+    }
+
+    CachedPSO* DiligentRenderer::getOrCreateMaterialPSO(const MaterialDrawData& material,
+                                                         bool skinned) {
+        auto& cache = skinned ? m_skinnedMaterialPSOCache : m_materialPSOCache;
+        const std::string key = materialPSOKey(material);
+        if (const auto it = cache.find(key); it != cache.end())
+            return &it->second;
+        if (!m_shaderManager || !material.hasShader()) return nullptr;
+
+        shader::ShaderDescQuery query;
+        query.shaderName = std::string(material.shader);
+        query.legacyTemplateHash = material.shader.empty() ? material.legacyTemplateHash : 0;
+        if (material.flags) query.flags = *material.flags;
+        const auto* desc = m_shaderManager->resolveMaterialShader(query);
+        if (!desc) return nullptr;
+
+        CachedPSO cached;
+        cached.desc = *desc;
+        cached.legacy = desc->legacy;
+        cached.blended = desc->hasInlineRenderStates && desc->inlineRenderStates.blendEnable;
+
+        // Legacy flat template (Text, VertexColorTextured, ...) -> mapped builtin PSO.
+        if (desc->legacy && !desc->legacyBuiltinPipeline.empty()) {
+            auto* builtin = m_shaderManager->builtinPSO(desc->legacyBuiltinPipeline);
             if (!builtin || !builtin->pso) return nullptr;
-
-            CachedPSO cached;
-            cached.blended = blended;
+            cached.builtinFlat = true;
             cached.pso = builtin->pso;
             builtin->pso->CreateShaderResourceBinding(&cached.srb, true);
-
             Diligent::BufferDesc cbDesc;
             cbDesc.Name = "FlatTemplateCB";
             cbDesc.Size = sizeof(MeshConstants);
@@ -448,19 +591,34 @@ namespace render {
             cbDesc.BindFlags = Diligent::BIND_UNIFORM_BUFFER;
             cbDesc.CPUAccessFlags = Diligent::CPU_ACCESS_WRITE;
             m_pDevice->CreateBuffer(cbDesc, nullptr, &cached.cb);
-
             if (cached.srb) {
-                auto* cbVar = cached.srb->GetVariableByName(Diligent::SHADER_TYPE_VERTEX, "Constants");
-                if (cbVar)
+                if (auto* cbVar = cached.srb->GetVariableByName(Diligent::SHADER_TYPE_VERTEX, "Constants"))
                     cbVar->Set(cached.cb);
             }
-
-            return &(cache[templateHash] = std::move(cached));
+            const auto [it, inserted] = cache.emplace(key, std::move(cached));
+            (void)inserted;
+            return &it->second;
         }
 
-        return nullptr;
-    }
+        auto result = m_shaderManager->createMaterialPSO(*desc, skinned);
+        if (!result) return nullptr;
+        cached.pso = std::move(result->pso);
+        cached.srb = std::move(result->srb);
+        cached.hasMaterialParams = result->hasMaterialParams;
+        cached.materialParamBufferSize = result->materialParamBufferSize;
 
+        Diligent::BufferDesc cbDesc;
+        cbDesc.Name = desc->legacy ? "MaterialCB" : "FrameCB";
+        cbDesc.Size = desc->legacy ? sizeof(MaterialConstants) : sizeof(FrameConstants);
+        cbDesc.Usage = Diligent::USAGE_DYNAMIC;
+        cbDesc.BindFlags = Diligent::BIND_UNIFORM_BUFFER;
+        cbDesc.CPUAccessFlags = Diligent::CPU_ACCESS_WRITE;
+        m_pDevice->CreateBuffer(cbDesc, nullptr, &cached.cb);
+
+        const auto [it, inserted] = cache.emplace(key, std::move(cached));
+        (void)inserted;
+        return &it->second;
+    }
     const char* DiligentRenderer::guiPipeline(const char* base) const {
         if (!m_worldSpaceGui || !base) return base;
         auto it = m_depthPipelineNames.find(base);
@@ -481,53 +639,132 @@ namespace render {
         if (slot.find("reflection") != std::string::npos)  return "reflection";
         if (slot.find("material") != std::string::npos)    return "gsma";
         if (slot.find("opacity") != std::string::npos)     return "opacity";
-        // self_illumination_texture -> SELF_ILLUMINATION materials' emissive sampler
-        // (Slang name "...emissiveTexture..."). Missing this left every SELF_ILLUMINATION
-        // surface (window/sign/ceiling-panel glow — common on RL_CORE_ENVIRONMENT level
-        // architecture) stuck on the white fallback = full-bright blown-out emissive
-        // instead of the authored glow texture.
         if (slot.find("illumination") != std::string::npos) return "emissive";
         return nullptr;
     }
 
+    static bool samplerMatchesTextureResource(const std::string& textureResource,
+                                              const std::string& samplerResource) {
+        auto replaceSuffix = [&](const std::string& suffix, const std::string& replacement) {
+            if (textureResource.size() >= suffix.size() &&
+                textureResource.compare(textureResource.size() - suffix.size(), suffix.size(), suffix) == 0) {
+                return textureResource.substr(0, textureResource.size() - suffix.size()) + replacement;
+            }
+            return std::string{};
+        };
+        if (samplerResource == replaceSuffix("Texture", "Sampler")) return true;
+        if (samplerResource == replaceSuffix("texture", "sampler")) return true;
+        if (samplerResource == textureResource + "_sampler") return true;
+        if (samplerResource == textureResource + "Sampler") return true;
+        return false;
+    }
+
     bool DiligentRenderer::bindMaterialInstance(Diligent::IShaderResourceBinding* srb,
-            Diligent::IBuffer* cb,
-            const std::vector<std::pair<std::string, std::string>>& textures) {
+            Diligent::IBuffer* frameCb,
+            Diligent::IBuffer* paramsCb,
+            const CachedPSO& cached,
+            const MaterialDrawData& material) {
         bool complete = true;
+        static const std::vector<std::pair<std::string, std::string>> noTextures;
+        const auto& textures = material.textures ? *material.textures : noTextures;
+
+        if (cached.legacy) {
+            // Preserve the pre-Stage-1 Diesel binding heuristics and MaterialConstants layout.
+            for (auto stage : {Diligent::SHADER_TYPE_VERTEX, Diligent::SHADER_TYPE_PIXEL}) {
+                const Diligent::Uint32 n = srb->GetVariableCount(stage);
+                for (Diligent::Uint32 i = 0; i < n; ++i) {
+                    auto* var = srb->GetVariableByIndex(stage, i);
+                    Diligent::ShaderResourceDesc rd;
+                    var->GetResourceDesc(rd);
+                    std::string name = rd.Name ? rd.Name : "";
+                    if (rd.Type == Diligent::SHADER_RESOURCE_TYPE_CONSTANT_BUFFER) {
+                        if (name.find("Skinning") != std::string::npos ||
+                            name.find("skin") != std::string::npos) {
+                            var->Set(m_pSkinCB);
+                        } else {
+                            var->Set(frameCb);
+                        }
+                    } else if (rd.Type == Diligent::SHADER_RESOURCE_TYPE_SAMPLER) {
+                        if (m_pMaterialSampler) var->Set(m_pMaterialSampler);
+                    } else if (rd.Type == Diligent::SHADER_RESOURCE_TYPE_TEXTURE_SRV) {
+                        std::string lname = name;
+                        for (auto& c : lname) c = static_cast<char>(::tolower(c));
+                        Diligent::ITextureView* bind = nullptr;
+                        bool hadPath = false;
+                        for (const auto& [slot, path] : textures) {
+                            const char* kw = diffuseKeywordForSlot(slot);
+                            if (!kw || path.empty()) continue;
+                            if (lname.find(kw) == std::string::npos) continue;
+                            hadPath = true;
+                            bind = m_TextureManager.get(path);
+                            break;
+                        }
+                        if (!bind) {
+                            bind = m_pWhiteTexView;
+                            if (hadPath) complete = false;
+                        }
+                        if (bind) var->Set(bind);
+                    }
+                }
+            }
+            return complete;
+        }
+
+        const auto& desc = cached.desc;
         for (auto stage : {Diligent::SHADER_TYPE_VERTEX, Diligent::SHADER_TYPE_PIXEL}) {
             const Diligent::Uint32 n = srb->GetVariableCount(stage);
             for (Diligent::Uint32 i = 0; i < n; ++i) {
                 auto* var = srb->GetVariableByIndex(stage, i);
                 Diligent::ShaderResourceDesc rd;
                 var->GetResourceDesc(rd);
-                std::string name = rd.Name ? rd.Name : "";
+                const std::string name = rd.Name ? rd.Name : "";
                 if (rd.Type == Diligent::SHADER_RESOURCE_TYPE_CONSTANT_BUFFER) {
                     if (name.find("Skinning") != std::string::npos ||
                         name.find("skin") != std::string::npos) {
                         var->Set(m_pSkinCB);
+                    } else if (desc.materialParams.declared() &&
+                               name == desc.materialParams.cbuffer) {
+                        if (paramsCb) var->Set(paramsCb);
                     } else {
-                        var->Set(cb);
+                        var->Set(frameCb);
                     }
                 } else if (rd.Type == Diligent::SHADER_RESOURCE_TYPE_SAMPLER) {
-                    if (m_pMaterialSampler) var->Set(m_pMaterialSampler);
+                    const shader::TextureSlotDesc* matchedSlot = nullptr;
+                    for (const auto& slot : desc.textures) {
+                        if (samplerMatchesTextureResource(slot.resource, name)) {
+                            matchedSlot = &slot;
+                            break;
+                        }
+                    }
+                    if (matchedSlot) var->Set(getOrCreateSampler(matchedSlot->sampler));
+                    else if (m_pMaterialSampler) var->Set(m_pMaterialSampler);
                 } else if (rd.Type == Diligent::SHADER_RESOURCE_TYPE_TEXTURE_SRV) {
-                    std::string lname = name;
-                    for (auto& c : lname) c = static_cast<char>(::tolower(c));
-                    Diligent::ITextureView* bind = nullptr;
-                    bool hadPath = false;
-                    for (const auto& [slot, path] : textures) {
-                        const char* kw = diffuseKeywordForSlot(slot);
-                        if (!kw || path.empty()) continue;
-                        if (lname.find(kw) == std::string::npos) continue;
-                        hadPath = true;
-                        bind = m_TextureManager.get(path);
-                        break;
+                    const shader::TextureSlotDesc* matchedSlot = nullptr;
+                    for (const auto& slot : desc.textures) {
+                        if (slot.resource == name) {
+                            matchedSlot = &slot;
+                            break;
+                        }
                     }
-                    if (!bind) {
-                        bind = m_pWhiteTexView;
-                        if (hadPath) complete = false; // path exists but texture not loaded yet — retry
+                    if (!matchedSlot) {
+                        if (auto* fallback = fallbackTextureView(shader::TextureFallback::White))
+                            var->Set(fallback);
+                        continue;
                     }
-                    if (bind) var->Set(bind);
+                    const std::string* path = nullptr;
+                    for (const auto& [slot, texturePath] : textures) {
+                        if (slot == matchedSlot->slot) {
+                            path = &texturePath;
+                            break;
+                        }
+                    }
+                    Diligent::ITextureView* view = nullptr;
+                    if (path && !path->empty()) {
+                        view = m_TextureManager.get(*path);
+                        if (!view) complete = false;
+                    }
+                    if (!view) view = fallbackTextureView(matchedSlot->fallback);
+                    if (view) var->Set(view);
                 }
             }
         }
@@ -535,63 +772,81 @@ namespace render {
     }
 
     void DiligentRenderer::drawMesh(Mesh& mesh, const Diligent::float4x4& mvp,
-                                    const Diligent::float4x4& world, uint64_t templateHash,
-                                    const std::vector<std::pair<std::string, std::string>>& textures,
-                                    float intensity,
-                                    float alphaRef,
+                                    const Diligent::float4x4& world,
+                                    const MaterialDrawData& material,
                                     const std::vector<SkinBoneMatrix>* skinPalette,
                                     const uint32_t* baseIndex,
                                     const uint32_t* numIndices) const {
-        auto* meshBP = m_shaderManager->builtinPSO("mesh");
+        auto* meshBP = m_shaderManager ? m_shaderManager->builtinPSO("mesh") : nullptr;
         if (!meshBP || !meshBP->pso) return;
 
         Diligent::IPipelineState* pso = meshBP->pso;
         Diligent::IShaderResourceBinding* srb = meshBP->srb;
         Diligent::IBuffer* cb = m_pMeshCB;
-        bool material = false;
+        const CachedPSO* psoInfo = nullptr;
 
-        bool useSkinnedPSO = mesh.isSkinned() && skinPalette && !skinPalette->empty();
+        const bool useSkinnedPSO = mesh.isSkinned() && skinPalette && !skinPalette->empty();
 
-        if (templateHash != 0) {
+        if (material.hasShader()) {
             auto* self = const_cast<DiligentRenderer*>(this);
-            self->getOrCreateMaterialPSO(templateHash, useSkinnedPSO);
-            auto& cache = useSkinnedPSO ? m_skinnedMaterialPSOCache : m_materialPSOCache;
-            auto it = cache.find(templateHash);
-            if (it != cache.end()) {
-                pso = it->second.pso;
-                cb = it->second.cb;
-                material = true;
+            auto* cached = self->getOrCreateMaterialPSO(material, useSkinnedPSO);
+            if (cached && cached->pso) {
+                pso = cached->pso;
+                cb = cached->cb;
+                psoInfo = cached;
 
-                // Resolve+bind this material instance's SRB once (keyed by template + texture set),
-                // then reuse it every draw. Re-resolving textures per draw was the main render cost.
-                uint64_t instKey = (templateHash ^ (useSkinnedPSO ? 0x9E3779B97F4A7C15ull : 0ull))
-                                   * 1099511628211ull;
-                for (const auto& [slot, path] : textures) {
-                    instKey = (instKey ^ std::hash<std::string>{}(slot)) * 1099511628211ull;
-                    instKey = (instKey ^ std::hash<std::string>{}(path)) * 1099511628211ull;
-                }
+                const std::string instKey =
+                    self->materialInstanceKey(self->materialPSOKey(material), material, useSkinnedPSO);
                 auto& inst = self->m_materialInstanceCache[instKey];
-                if (!inst.srb || !inst.complete) {
-                    if (!inst.srb) {
-                        it->second.pso->CreateShaderResourceBinding(&inst.srb, true);
-                        inst.cb = it->second.cb;
+                if (!inst.srb) {
+                    cached->pso->CreateShaderResourceBinding(&inst.srb, true);
+                    inst.cb = cached->cb;
+                    if (cached->hasMaterialParams && cached->materialParamBufferSize > 0) {
+                        Diligent::BufferDesc paramsDesc;
+                        paramsDesc.Name = "MaterialParamsCB";
+                        paramsDesc.Size = cached->materialParamBufferSize;
+                        paramsDesc.Usage = Diligent::USAGE_DYNAMIC;
+                        paramsDesc.BindFlags = Diligent::BIND_UNIFORM_BUFFER;
+                        paramsDesc.CPUAccessFlags = Diligent::CPU_ACCESS_WRITE;
+                        m_pDevice->CreateBuffer(paramsDesc, nullptr, &inst.paramsCb);
+                        self->fillMaterialParams(inst.paramsCb, cached->materialParamBufferSize,
+                                                 cached->desc, material);
                     }
-                    inst.complete = self->bindMaterialInstance(inst.srb, it->second.cb, textures);
+                }
+                if (!inst.complete) {
+                    inst.complete = self->bindMaterialInstance(
+                        inst.srb, cached->cb, inst.paramsCb.RawPtr(), *cached, material);
                 }
                 srb = inst.srb;
                 cb = inst.cb;
             }
         }
 
-        if (material) {
-            Diligent::MapHelper<MaterialConstants> mapped(m_pImmediateContext, cb,
+        if (psoInfo) {
+            if (psoInfo->builtinFlat) {
+                Diligent::MapHelper<MeshConstants> mapped(m_pImmediateContext, cb,
                                                            Diligent::MAP_WRITE, Diligent::MAP_FLAG_DISCARD);
-            mapped->MVP = mvp;
-            mapped->World = world;
-            mapped->WorldIT = world.Inverse().Transpose();
-            mapped->CameraPos = {0, 0, 0, 0};
-            mapped->LightDir = {0, 0, -1, 0};
-            mapped->Params = {0, intensity, alphaRef, 0};
+                mapped->MVP = mvp;
+            } else if (psoInfo->legacy) {
+                Diligent::MapHelper<MaterialConstants> mapped(m_pImmediateContext, cb,
+                                                               Diligent::MAP_WRITE, Diligent::MAP_FLAG_DISCARD);
+                mapped->MVP = mvp;
+                mapped->World = world;
+                mapped->WorldIT = world.Inverse().Transpose();
+                mapped->CameraPos = {0, 0, 0, 0};
+                mapped->LightDir = {0, 0, -1, 0};
+                mapped->Params = {0, material.intensity, material.alphaRef, 0};
+            } else {
+                Diligent::MapHelper<FrameConstants> mapped(m_pImmediateContext, cb,
+                                                            Diligent::MAP_WRITE, Diligent::MAP_FLAG_DISCARD);
+                mapped->MVP = mvp;
+                mapped->World = world;
+                mapped->WorldIT = world.Inverse().Transpose();
+                mapped->CameraPos = {m_frameCameraPos[0], m_frameCameraPos[1], m_frameCameraPos[2], 0};
+                mapped->LightDir = {0, 0, -1, 0};
+                mapped->Time = {m_frameTime, 0, 0, 0};
+                mapped->Params = {material.intensity, material.alphaRef, 0, 0};
+            }
         } else {
             Diligent::MapHelper<MeshConstants> mapped(m_pImmediateContext, cb,
                                                        Diligent::MAP_WRITE, Diligent::MAP_FLAG_DISCARD);
@@ -605,11 +860,6 @@ namespace render {
             uint32_t count = std::min(static_cast<uint32_t>(skinPalette->size()), MAX_SKIN_BONES);
             for (uint32_t i = 0; i < count; i++)
                 std::memcpy(skinMap->bonePalette[i].Data(), (*skinPalette)[i].m, sizeof(float) * 16);
-            // The constant buffer is mapped with DISCARD, so slots past the supplied palette hold
-            // undefined data. A mesh's per-vertex bone indices index into [0, bone count), but a
-            // vertex may still reference an index beyond the bones this mesh supplied (or a bone
-            // whose node was unresolved) and would otherwise sample garbage matrices and explode.
-            // Fill the remainder with identity (the correct rest-pose value for any bone).
             static const Diligent::float4x4 kIdentity = Diligent::float4x4::Identity();
             for (uint32_t i = count; i < MAX_SKIN_BONES; i++)
                 skinMap->bonePalette[i] = kIdentity;
@@ -619,8 +869,6 @@ namespace render {
             skinMap->skinningEnabled = 0;
         }
 
-        // Skip redundant pipeline switches: the draw queue is sorted by material, so consecutive
-        // draws often share a PSO. (resetDrawState() clears m_lastPSO at the start of each pass.)
         if (pso != m_lastPSO) {
             m_pImmediateContext->SetPipelineState(pso);
             m_lastPSO = pso;
@@ -641,10 +889,24 @@ namespace render {
         drawAttrs.IndexType  = Diligent::VT_UINT16;
         drawAttrs.NumIndices = numIndices ? *numIndices : mesh.indexCount();
         drawAttrs.FirstIndexLocation = baseIndex ? *baseIndex : 0;
-        // BaseVertex stays 0: the indices are absolute over the section's vertex array.
         m_pImmediateContext->DrawIndexed(drawAttrs);
     }
 
+    void DiligentRenderer::drawMesh(Mesh& mesh, const Diligent::float4x4& mvp,
+                                    const Diligent::float4x4& world, uint64_t templateHash,
+                                    const std::vector<std::pair<std::string, std::string>>& textures,
+                                    float intensity,
+                                    float alphaRef,
+                                    const std::vector<SkinBoneMatrix>* skinPalette,
+                                    const uint32_t* baseIndex,
+                                    const uint32_t* numIndices) const {
+        MaterialDrawData material;
+        material.legacyTemplateHash = templateHash;
+        material.textures = &textures;
+        material.intensity = intensity;
+        material.alphaRef = alphaRef;
+        drawMesh(mesh, mvp, world, material, skinPalette, baseIndex, numIndices);
+    }
     void DiligentRenderer::present() {
         m_pSwapChain->Present();
     }

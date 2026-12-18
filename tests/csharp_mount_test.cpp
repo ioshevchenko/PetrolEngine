@@ -346,8 +346,10 @@ int main(int argc, char* argv[]) {
                         material.intensity == 2.5f && material.alphaRef == 0.75f &&
                         !material.colorPass && material.textures.size() == 1 &&
                         material.textures[0].first == "color" &&
-                        material.textures[0].second == "textures/checker",
-                    "Built material fields did not round-trip");
+                        material.textures[0].second == "textures/checker" &&
+                        material.shader.empty() && material.flags.empty() &&
+                        material.params.empty(),
+                    "Legacy built material fields did not round-trip");
         }
 
         // Built scene round-trip.
@@ -442,8 +444,26 @@ int main(int argc, char* argv[]) {
                         mesh.atomMaterials[0].intensity == 1.5f &&
                         mesh.atomMaterials[0].alphaRef == 0.25f &&
                         mesh.atomMaterials[0].colorPass &&
+                        mesh.atomMaterials[0].shader == "source/lightmapped" &&
+                        mesh.atomMaterials[0].flags.size() == 2 &&
+                        mesh.atomMaterials[0].flags[0] == "ALPHA_TEST" &&
+                        mesh.atomMaterials[0].flags[1] == "NO_CULL" &&
+                        mesh.atomMaterials[0].params.size() == 4 &&
+                        mesh.atomMaterials[0].params[0].name == "alphaRef" &&
+                        mesh.atomMaterials[0].params[0].components == 1 &&
+                        mesh.atomMaterials[0].params[0].values[0] == 0.25f &&
+                        mesh.atomMaterials[0].params[1].name == "offset" &&
+                        mesh.atomMaterials[0].params[1].components == 2 &&
+                        mesh.atomMaterials[0].params[1].values[0] == 1.f &&
+                        mesh.atomMaterials[0].params[1].values[1] == 2.f &&
+                        mesh.atomMaterials[0].params[2].name == "tint" &&
+                        mesh.atomMaterials[0].params[2].components == 3 &&
+                        mesh.atomMaterials[0].params[2].values[1] == 0.75f &&
+                        mesh.atomMaterials[0].params[3].name == "color" &&
+                        mesh.atomMaterials[0].params[3].components == 4 &&
+                        mesh.atomMaterials[0].params[3].values[3] == 0.4f &&
                         mesh.atomMaterials[0].textures[0].second == "textures/checker",
-                    "Built scene mesh atom materials did not round-trip");
+                    "Built scene mesh atom materials (including MAT2) did not round-trip");
             require(entity.lights.size() == 1 &&
                         entity.lights[0].node.s() == "mesh_node" &&
                         entity.lights[0].kind == core::SceneAssetLightKind::Spot &&

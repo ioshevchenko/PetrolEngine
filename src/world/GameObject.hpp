@@ -4,6 +4,7 @@
 #include "Light.hpp"
 #include "render/AnimationStateMachine.hpp"
 #include "core/Idstring.hpp"
+#include "core/MaterialParam.hpp"
 #include "render/Mesh.hpp"
 #include "render/Model/ModelAsset.hpp"
 #include "render/Skeleton.hpp"
@@ -37,6 +38,9 @@ struct MeshInstance {
     // atomMaterials.empty() means the whole mesh is unlit.
     struct AtomMaterial {
         uint64_t templateHash = 0;
+        std::string shader;
+        std::vector<std::string> flags;
+        std::vector<core::MaterialParamValue> params;
         std::vector<std::pair<std::string, std::string>> textures;
         float intensity = 1.0f;
         float alphaRef = 0.5f;

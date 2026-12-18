@@ -71,7 +71,8 @@ namespace core {
     bool Engine::init(int argc, char* argv[], const std::string& basePath, render::DiligentRenderer* renderer,
                       PackageSourceFactory makePackageSource, const GameRuntimeFactory& makeRuntime,
                       const std::filesystem::path& assetsDir,
-                      const std::string& platformLanguage, ConfigureGameMounts configureGameMounts) {
+                      const std::string& platformLanguage, ConfigureGameMounts configureGameMounts,
+                      const std::vector<std::filesystem::path>& moduleShaderDirs) {
         // The application can run its window loop without starting a game.
         if (!makePackageSource || !makeRuntime) {
             m_input_manager = std::make_unique<input::InputSystem>();
@@ -133,7 +134,8 @@ namespace core {
 
         if (renderer) {
             auto base = std::filesystem::path(basePath);
-            renderer->initShaderSystem(base / "shaders", base / "cache" / "shaders");
+            renderer->initShaderSystem(base / "shaders", base / "cache" / "shaders",
+                                       moduleShaderDirs);
         }
         m_runtime->loadStartupAssets(renderer);
 

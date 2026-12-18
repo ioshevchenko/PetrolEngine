@@ -12,12 +12,14 @@
 
 #include "BasicMath.hpp"
 #include "IRenderer.hpp"
+#include "MaterialDrawData.hpp"
 #include "Mesh.hpp"
 #include "Skeleton.hpp"
 #include "PipelineState.h"
 #include "RefCntAutoPtr.hpp"
 #include "RenderDevice.h"
 #include "Manager/TextureManager.hpp"
+#include "Shader/ShaderDesc.hpp"
 #include "SDL3/SDL_video.h"
 
 namespace std::filesystem {
@@ -32,7 +34,12 @@ namespace render {
         Diligent::RefCntAutoPtr<Diligent::IPipelineState> pso;
         Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb;
         Diligent::RefCntAutoPtr<Diligent::IBuffer> cb;
-        bool blended = false; // material uses alpha blending → order-dependent (draw after opaque)
+        bool blended = false; // material uses alpha blending -> order-dependent (draw after opaque)
+        bool legacy = true;
+        bool builtinFlat = false;
+        bool hasMaterialParams = false;
+        uint32_t materialParamBufferSize = 0;
+        shader::MaterialShaderDesc desc;
     };
 
     class DiligentRenderer final : public IRenderer {
@@ -47,59 +54,60 @@ namespace render {
         Diligent::RefCntAutoPtr<Diligent::IBuffer> m_pTextVB;
         Diligent::RefCntAutoPtr<Diligent::IBuffer> m_pTextCB;
         manager::TextureManager m_TextureManager;
-        // Paths loadTexture has already tried (success or fail). Failed/unsupported
-        // textures never reach m_TextureManager, so without this they'd be re-read and
-        // re-decoded on every material apply (the menu char re-decoded _nm normals
-        // hundreds of times). Makes loadTexture idempotent (load-once).
+        // Paths loadTexture has already tried (success or fail). Makes loadTexture idempotent.
         std::unordered_set<std::string> m_attemptedTextures;
         // Provider metadata generation used for each provider-backed GPU texture; a change
         // invalidates the cached view so remounted/replaced resources upload new pixels.
         std::unordered_map<std::string, uint64_t> m_providerTextureGenerations;
-        // Dynamic textures (e.g. video frames) owned by name. Their views are also
-        // registered in m_TextureManager so drawBitmap finds them like any texture;
-        // we keep the ITexture here so updateDynamicTexture can UpdateTexture in place.
         std::unordered_map<std::string, Diligent::RefCntAutoPtr<Diligent::ITexture>> m_dynamicTextures;
 
         std::unique_ptr<shader::ShaderManager> m_shaderManager;
-        std::unordered_map<uint64_t, CachedPSO> m_materialPSOCache;
-        std::unordered_map<uint64_t, CachedPSO> m_skinnedMaterialPSOCache;
-        // Per material-instance (template + its specific texture set) shader-resource binding.
-        // A material's textures don't change, so we resolve & bind them ONCE here instead of
-        // re-resolving (string ops + texture lookups + var->Set for every SRB variable) on every
-        // draw — that per-draw rebind was the dominant render cost. `complete` is false while any
-        // texture was still a white-fallback (not loaded yet), so it re-resolves until ready.
+        std::unordered_map<std::string, CachedPSO> m_materialPSOCache;
+        std::unordered_map<std::string, CachedPSO> m_skinnedMaterialPSOCache;
+        // Per material-instance (PSO variant + texture set + params) SRB.
         struct MaterialInstance {
             Diligent::RefCntAutoPtr<Diligent::IShaderResourceBinding> srb;
             Diligent::IBuffer* cb = nullptr;
+            Diligent::RefCntAutoPtr<Diligent::IBuffer> paramsCb;
             bool complete = false;
         };
-        std::unordered_map<uint64_t, MaterialInstance> m_materialInstanceCache;
-        // Last pipeline state bound by drawMesh in the current batch; lets us skip redundant
-        // SetPipelineState for runs of the same material (drawQueue is sorted by material).
+        std::unordered_map<std::string, MaterialInstance> m_materialInstanceCache;
         mutable Diligent::IPipelineState* m_lastPSO = nullptr;
-        // Resolve+bind a material instance's SRB (constant buffers, sampler, textures). Returns
-        // true when every texture slot resolved to a real texture (no white fallback left).
-        bool bindMaterialInstance(Diligent::IShaderResourceBinding* srb, Diligent::IBuffer* cb,
-                                  const std::vector<std::pair<std::string, std::string>>& textures);
-        // Shared sampler bound to every material sampler resource (their Slang-mangled
-        // names vary, so we bind one anisotropic-wrap sampler by reflection).
+        bool bindMaterialInstance(Diligent::IShaderResourceBinding* srb,
+                                  Diligent::IBuffer* frameCb,
+                                  Diligent::IBuffer* paramsCb,
+                                  const CachedPSO& cached,
+                                  const MaterialDrawData& material);
         Diligent::RefCntAutoPtr<Diligent::ISampler> m_pMaterialSampler;
-        // 1x1 white fallback bound to material texture slots that have no texture (avoids
-        // Diligent "no resource bound" errors and gives neutral defaults).
         Diligent::RefCntAutoPtr<Diligent::ITextureView> m_pWhiteTexView;
+        Diligent::RefCntAutoPtr<Diligent::ITextureView> m_pBlackTexView;
+        Diligent::RefCntAutoPtr<Diligent::ITextureView> m_pFlatNormalTexView;
+        Diligent::RefCntAutoPtr<Diligent::ITextureView> m_pTransparentTexView;
+        std::unordered_map<std::string, Diligent::RefCntAutoPtr<Diligent::ISampler>> m_samplerCache;
 
         struct ScissorRect { float x, y, w, h; };
         std::stack<ScissorRect> m_scissorStack;
 
-        // Local→clip transform applied to every GUI quad/glyph. Empty = the screen
-        // pixel→NDC ortho (built from the swap chain); a linked workspace pushes
-        // pixelToWorld × camera viewProj so the same path renders the panel in 3D.
         std::stack<Diligent::float4x4> m_transformStack;
         bool m_worldSpaceGui = false;
         mutable std::unordered_map<std::string, std::string> m_depthPipelineNames;
         [[nodiscard]] Diligent::float4x4 currentGuiTransform() const;
 
+        float m_frameCameraPos[3] = {0.f, 0.f, 0.f};
+        float m_frameTime = 0.f;
+
         CachedPSO* getOrCreateMaterialPSO(uint64_t templateHash, bool skinned = false);
+        CachedPSO* getOrCreateMaterialPSO(const MaterialDrawData& material, bool skinned = false);
+        std::string materialPSOKey(const MaterialDrawData& material) const;
+        static std::string materialInstanceKey(const std::string& psoKey,
+                                               const MaterialDrawData& material,
+                                               bool skinned);
+        Diligent::ITextureView* fallbackTextureView(shader::TextureFallback fallback) const;
+        Diligent::ISampler* getOrCreateSampler(const std::string& presetName);
+        void fillMaterialParams(Diligent::IBuffer* paramsCb,
+                                uint32_t bufferSize,
+                                const shader::MaterialShaderDesc& desc,
+                                const MaterialDrawData& material);
         void bindBuiltinCB();
 
     public:
@@ -107,7 +115,8 @@ namespace render {
         ~DiligentRenderer();
 
         void initShaderSystem(const std::filesystem::path& shaderDir,
-                              const std::filesystem::path& cacheDir);
+                              const std::filesystem::path& cacheDir,
+                              const std::vector<std::filesystem::path>& moduleShaderDirs = {});
         void loadTemplateDB(uint64_t pathHash, uint64_t extHash);
 
         void clear(const core::Color &color) override;
@@ -117,15 +126,20 @@ namespace render {
         void drawText(float x, float y, std::string_view text, font::Font &font, const core::Color &color, float scale) override;
         void drawGlyphs(const GlyphDraw* items, size_t count, font::Font &font, float scale) override;
 
+        // Stage-1 neutral material draw entry point.
+        void drawMesh(Mesh& mesh, const Diligent::float4x4& mvp, const Diligent::float4x4& world,
+                      const MaterialDrawData& material,
+                      const std::vector<SkinBoneMatrix>* skinPalette = nullptr,
+                      const uint32_t* baseIndex = nullptr,
+                      const uint32_t* numIndices = nullptr) const;
+
+        // Legacy overload preserved for compatibility.
         void drawMesh(Mesh& mesh, const Diligent::float4x4& mvp, const Diligent::float4x4& world,
                       uint64_t templateHash = 0,
                       const std::vector<std::pair<std::string, std::string>>& textures = {},
                       float intensity = 1.0f,
                       float alphaRef = 0.5f,
                       const std::vector<SkinBoneMatrix>* skinPalette = nullptr,
-                      // Index range for drawing a single render atom. No baseVertex: the
-                      // topology indices are absolute over the section's vertex array, so the atom
-                      // is fully described by where its indices start and how many there are.
                       const uint32_t* baseIndex = nullptr,
                       const uint32_t* numIndices = nullptr) const;
 
@@ -137,10 +151,22 @@ namespace render {
 
         void present() override;
         void resetDrawState() override { m_lastPSO = nullptr; }
+        void setSceneFrameInfo(float cameraX, float cameraY, float cameraZ, float timeSeconds) {
+            m_frameCameraPos[0] = cameraX;
+            m_frameCameraPos[1] = cameraY;
+            m_frameCameraPos[2] = cameraZ;
+            m_frameTime = timeSeconds;
+        }
         bool isMaterialBlended(uint64_t templateHash) override {
             if (templateHash == 0) return false;
-            auto* c = getOrCreateMaterialPSO(templateHash, false);
-            return c && c->blended;
+            MaterialDrawData material;
+            material.legacyTemplateHash = templateHash;
+            return isMaterialBlended(material);
+        }
+        bool isMaterialBlended(const MaterialDrawData& material) override {
+            if (!material.hasShader()) return false;
+            auto* cached = getOrCreateMaterialPSO(material, false);
+            return cached && cached->blended;
         }
 
         void loadTexture(const std::string& path) override;
@@ -163,9 +189,6 @@ namespace render {
         void pushTransform(const float* m16) override;
         void popTransform() override;
         void setWorldSpaceGui(bool enabled) override { m_worldSpaceGui = enabled; }
-        // Returns `base` while drawing screen GUI, and its "_depth" twin (when one exists) while
-        // drawing an object-linked workspace. Falling back keeps every pipeline without a twin on
-        // its current path.
         [[nodiscard]] const char* guiPipeline(const char* base) const;
         void drawBlur(float x, float y, float w, float h, const core::Color& color, const std::string& maskTexture = {}) override;
         void updateDynamicTexture(const std::string& name, int w, int h, const uint8_t* bgra) override;

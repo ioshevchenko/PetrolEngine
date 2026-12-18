@@ -15,6 +15,8 @@ add_library(${PROJECT_NAME}.Core SHARED
         Utf8.h
         LaunchArguments.cpp
         LaunchArguments.hpp
+        ModuleContext.cpp
+        ModuleContext.hpp
         ScriptUiBridge.cpp
         ScriptUiBridge.hpp
         Singleton.hpp

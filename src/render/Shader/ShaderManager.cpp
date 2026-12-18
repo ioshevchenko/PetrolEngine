@@ -1,4 +1,6 @@
 #include "ShaderManager.hpp"
+#include "ShaderIdentity.hpp"
+#include "Shader.h"
 #include "SwapChain.h"
 #include "core/Math/Hash64.hpp"
 #include <algorithm>
@@ -10,16 +12,17 @@ namespace render::shader {
 
     ShaderManager::ShaderManager(Diligent::IRenderDevice* device,
                                  Diligent::ISwapChain* swapChain,
-                                 const std::filesystem::path& shaderDir,
+                                 std::vector<ShaderRoot> roots,
                                  const std::filesystem::path& cacheDir)
         : m_device(device)
         , m_swapChain(swapChain)
-        , m_shaderDir(shaderDir)
-        , m_compiler(shaderDir.string())
+        , m_roots(std::move(roots))
+        , m_compiler(m_roots)
         , m_cache(cacheDir)
-        , m_sourceFingerprint(computeSourceFingerprint(shaderDir))
+        , m_sourceFingerprint(computeShaderSourceFingerprint(m_roots))
     {
         m_cache.loadFromDisk();
+        loadShaderDescriptors();
     }
 
     bool ShaderManager::loadConfig(const std::filesystem::path& configPath) {
@@ -27,92 +30,86 @@ namespace render::shader {
     }
 
     bool ShaderManager::loadTemplateDB(std::span<const uint8_t> data) {
-        return decodeRenderTemplateData(data, m_templateDB);
+        const bool loaded = decodeRenderTemplateData(data, m_templateDB);
+        if (loaded) m_descCache.clear();
+        return loaded;
     }
 
-    // --- Slang compilation (Slang → DXBC bytecode) ---
-
-    std::string ShaderManager::computeSourceFingerprint(const std::filesystem::path& dir) {
-        std::vector<std::filesystem::path> files;
-        std::error_code ec;
-        for (auto& e : std::filesystem::recursive_directory_iterator(dir, ec)) {
-            if (!e.is_regular_file()) continue;
-            auto ext = e.path().extension().string();
-            if (ext == ".slang" || ext == ".h")
-                files.push_back(e.path());
-        }
-        std::sort(files.begin(), files.end());
-
-        std::string blob;
-        for (auto& f : files) {
-            blob += f.filename().string();
-            blob += '\0';
-            std::ifstream in(f, std::ios::binary | std::ios::ate);
-            if (in) {
-                auto size = in.tellg();
-                in.seekg(0);
-                std::string content(static_cast<size_t>(size), '\0');
-                in.read(content.data(), size);
-                blob += content;
+    bool ShaderManager::loadShaderDescriptors() {
+        m_descRegistry.clear();
+        m_descCache.clear();
+        size_t loadedCount = 0;
+        for (const auto& root : m_roots) {
+            const auto path = root.directory / "shaders.json";
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(path, ec) || ec) continue;
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            if (!in) {
+                std::printf("[ShaderManager] Cannot open shader descriptor '%s'\n",
+                            path.string().c_str());
+                continue;
             }
-            blob += '\0';
+            const auto size = in.tellg();
+            in.seekg(0);
+            std::string json(static_cast<size_t>(size), '\0');
+            in.read(json.data(), size);
+            std::vector<MaterialShaderDesc> parsed;
+            std::string error;
+            if (!parseShaderDescDocument(json, root.id, parsed, &error)) {
+                std::printf("[ShaderManager] Invalid shader descriptor '%s': %s\n",
+                            path.string().c_str(), error.c_str());
+                continue;
+            }
+            for (auto& desc : parsed) {
+                std::string addError;
+                if (!m_descRegistry.add(std::move(desc), &addError)) {
+                    std::printf("[ShaderManager] Shader descriptor collision in '%s': %s\n",
+                                path.string().c_str(), addError.c_str());
+                    continue;
+                }
+                ++loadedCount;
+            }
         }
-
-        uint64_t h = core::math::Hash64::hash(
-            reinterpret_cast<const uint8_t*>(blob.data()), blob.size(), 0);
-        char buf[17];
-        std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
-        return buf;
+        if (!m_descRegistry.find("engine/standard")) {
+            std::printf("[ShaderManager] Warning: core descriptor 'engine/standard' is missing\n");
+        }
+        std::printf("[ShaderManager] Loaded %zu material shader descriptor(s) from %zu root(s)\n",
+                    loadedCount, m_roots.size());
+        return loadedCount > 0;
     }
 
-    static SlangCompileTarget slangTargetForDevice(Diligent::RENDER_DEVICE_TYPE type) {
-        switch (type) {
-            case Diligent::RENDER_DEVICE_TYPE_D3D12: return SLANG_DXIL;
-            case Diligent::RENDER_DEVICE_TYPE_VULKAN: return SLANG_SPIRV;
-            default: return SLANG_DXBC;
-        }
-    }
-
-    uint64_t ShaderManager::cacheKey(const std::string& module, const std::string& entry,
-                                     SlangStage stage, SlangCompileTarget target,
-                                     const std::vector<TypeSpecialization>& specs) const {
-        std::string identity = m_sourceFingerprint;
-        identity += '|'; identity += module;
-        identity += '|'; identity += entry;
-        identity += '|'; identity += std::to_string(static_cast<int>(stage));
-        identity += '|'; identity += std::to_string(static_cast<int>(target));
-
-        auto sorted = specs;
-        std::sort(sorted.begin(), sorted.end(),
-                  [](const TypeSpecialization& a, const TypeSpecialization& b) {
-                      return a.typeParamName < b.typeParamName;
-                  });
-        for (auto& s : sorted) {
-            identity += '|'; identity += s.typeParamName;
-            identity += '='; identity += s.concreteType;
-        }
-        return ShaderCache::computeKey(identity);
-    }
+    // --- Slang compilation (Slang -> DXBC/SPIR-V/DXIL bytecode) ---
 
     Diligent::RefCntAutoPtr<Diligent::IShader> ShaderManager::compileShader(
+        const std::string& rootId,
         const std::string& module, const std::string& entry,
         Diligent::SHADER_TYPE shaderType,
-        const std::vector<TypeSpecialization>& specs)
+        const std::vector<TypeSpecialization>& specs,
+        const std::vector<std::string>& defines,
+        bool loadConstantBufferReflection)
     {
-        SlangStage stage = (shaderType == Diligent::SHADER_TYPE_VERTEX)
+        const SlangStage stage = (shaderType == Diligent::SHADER_TYPE_VERTEX)
             ? SLANG_STAGE_VERTEX : SLANG_STAGE_FRAGMENT;
-        const SlangCompileTarget target = slangTargetForDevice(m_device->GetDeviceInfo().Type);
+        const SlangCompileTarget target = [&]() {
+            switch (m_device->GetDeviceInfo().Type) {
+                case Diligent::RENDER_DEVICE_TYPE_D3D12: return SLANG_DXIL;
+                case Diligent::RENDER_DEVICE_TYPE_VULKAN: return SLANG_SPIRV;
+                default: return SLANG_DXBC;
+            }
+        }();
 
-        uint64_t key = cacheKey(module, entry, stage, target, specs);
+        const uint64_t key = computeShaderCacheKey(
+            m_sourceFingerprint, rootId, module, entry,
+            static_cast<int>(stage), static_cast<int>(target), specs, defines);
 
         // Serve from the on-disk bytecode cache when present; only invoke Slang on a miss.
         std::vector<uint8_t> storage;
         const std::vector<uint8_t>* bytecode = m_cache.lookup(key);
         if (!bytecode) {
-            auto compiled = m_compiler.compile(module, entry, stage, specs, {}, target);
+            auto compiled = m_compiler.compile(rootId, module, entry, stage, specs, defines, target);
             if (!compiled.success) {
-                std::printf("[ShaderManager] Slang compile failed (%s::%s): %s\n",
-                            module.c_str(), entry.c_str(), compiled.errorLog.c_str());
+                std::printf("[ShaderManager] Slang compile failed (%s:%s::%s): %s\n",
+                            rootId.c_str(), module.c_str(), entry.c_str(), compiled.errorLog.c_str());
                 return {};
             }
             m_cache.store(key, compiled.bytecode);
@@ -120,11 +117,12 @@ namespace render::shader {
             bytecode = &storage;
         }
 
-        std::string name = module + "::" + entry;
+        std::string name = rootId + ":" + module + "::" + entry;
         Diligent::ShaderCreateInfo ci;
         ci.Desc.ShaderType = shaderType;
         ci.Desc.Name = name.c_str();
         ci.Desc.UseCombinedTextureSamplers = false;
+        ci.LoadConstantBufferReflection = loadConstantBufferReflection;
         ci.ByteCode = bytecode->data();
         ci.ByteCodeSize = bytecode->size();
 
@@ -137,7 +135,7 @@ namespace render::shader {
         const std::string& module, const std::string& entry,
         Diligent::SHADER_TYPE shaderType)
     {
-        return compileShader(module, entry, shaderType, {});
+        return compileShader("core", module, entry, shaderType, {}, {}, false);
     }
 
     Diligent::RefCntAutoPtr<Diligent::IShader> ShaderManager::compileSlangSpecialized(
@@ -145,47 +143,234 @@ namespace render::shader {
         Diligent::SHADER_TYPE shaderType,
         const std::vector<TypeSpecialization>& specs)
     {
-        return compileShader(module, entry, shaderType, specs);
+        return compileShader("core", module, entry, shaderType, specs, {}, false);
     }
 
-    std::optional<BuiltinPSO> ShaderManager::createMaterialPSO(const RenderTemplate& tmpl, bool skinned) {
-        auto* cat = m_config.category(tmpl.category);
-        if (!cat) {
-            std::printf("[ShaderManager] No category config for '%s'\n", tmpl.category.c_str());
+    static std::string descriptorCacheKey(const ShaderDescQuery& query) {
+        std::string key = query.shaderName;
+        key += '|';
+        char hashBuf[17];
+        std::snprintf(hashBuf, sizeof(hashBuf), "%016llx",
+                      static_cast<unsigned long long>(query.legacyTemplateHash));
+        key += hashBuf;
+        auto flags = query.flags;
+        std::sort(flags.begin(), flags.end());
+        flags.erase(std::unique(flags.begin(), flags.end()), flags.end());
+        for (const auto& flag : flags) {
+            key += '|';
+            key += flag;
+        }
+        return key;
+    }
+
+    std::string ShaderManager::descriptorCacheKey(const ShaderDescQuery& query) {
+        return ::render::shader::descriptorCacheKey(query);
+    }
+
+    std::optional<MaterialShaderDesc> ShaderManager::buildLegacyShaderDesc(uint64_t templateHash) const {
+        const auto* tmpl = m_templateDB.find(templateHash);
+        if (!tmpl) return std::nullopt;
+
+        MaterialShaderDesc desc;
+        desc.name = tmpl->fullName;
+        desc.rootId = "core";
+        desc.legacy = true;
+        if (const auto* rs = resolveStatesForTemplate(*tmpl)) {
+            desc.hasInlineRenderStates = true;
+            desc.inlineRenderStates = *rs;
+        }
+        if (const auto* cat = m_config.category(tmpl->category)) {
+            desc.module = cat->module;
+            desc.vertexEntry = "vertexMain";
+            desc.fragmentEntry = "fragmentMain";
+            desc.specializations = resolveSpecializations(tmpl->category, tmpl->featureFlags);
+            return desc;
+        }
+        if (const auto* pipeName = m_config.pipelineForTemplate(tmpl->category)) {
+            desc.legacyBuiltinPipeline = *pipeName;
+            return desc;
+        }
+        return std::nullopt;
+    }
+
+    const MaterialShaderDesc* ShaderManager::resolveMaterialShader(const ShaderDescQuery& query) {
+        const std::string key = descriptorCacheKey(query);
+        if (const auto it = m_descCache.find(key); it != m_descCache.end())
+            return &it->second;
+
+        MaterialShaderDesc desc;
+        bool found = false;
+        if (!query.shaderName.empty()) {
+            if (const auto* registered = m_descRegistry.find(query.shaderName)) {
+                desc = *registered;
+                found = true;
+            } else if (resolveShaderDescFromResolvers(query, desc)) {
+                found = true;
+            } else if (const auto* fallback = m_descRegistry.find("engine/standard")) {
+                if (m_missingShaderWarnings.insert(query.shaderName).second) {
+                    std::printf("[ShaderManager] Shader '%s' not found; falling back to 'engine/standard'\n",
+                                query.shaderName.c_str());
+                }
+                desc = *fallback;
+                found = true;
+            }
+        } else if (query.legacyTemplateHash != 0) {
+            if (resolveShaderDescFromResolvers(query, desc)) {
+                found = true;
+            } else if (auto legacy = buildLegacyShaderDesc(query.legacyTemplateHash)) {
+                desc = std::move(*legacy);
+                found = true;
+            }
+        }
+        if (!found) return nullptr;
+
+        if (!desc.legacy) {
+            // Apply all matching flag variants to a stable, cacheable descriptor.
+            desc.defines = effectiveShaderDefines(desc, query.flags);
+            desc.inlineRenderStates = resolveShaderRenderStates(desc, query.flags, &m_config);
+            desc.hasInlineRenderStates = true;
+            desc.variants.clear();
+        }
+
+        auto [it, inserted] = m_descCache.emplace(key, std::move(desc));
+        (void)inserted;
+        return &it->second;
+    }
+
+    bool ShaderManager::validateMaterialParams(const MaterialShaderDesc& desc,
+                                               Diligent::IShader* vs,
+                                               Diligent::IShader* ps,
+                                               uint32_t& outReflectedSize) const {
+        outReflectedSize = 0;
+        if (!desc.materialParams.declared()) return true;
+
+        const uint32_t requiredSize = desc.materialParams.requiredSize();
+        bool foundAny = false;
+
+        auto validateStage = [&](Diligent::IShader* shader, const char* stageName) -> bool {
+            if (!shader) return true;
+            const Diligent::Uint32 resourceCount = shader->GetResourceCount();
+            for (Diligent::Uint32 i = 0; i < resourceCount; ++i) {
+                Diligent::ShaderResourceDesc rd;
+                shader->GetResourceDesc(i, rd);
+                if (rd.Type != Diligent::SHADER_RESOURCE_TYPE_CONSTANT_BUFFER) continue;
+                const std::string name = rd.Name ? rd.Name : "";
+                if (name != desc.materialParams.cbuffer) continue;
+
+                const auto* buffer = shader->GetConstantBufferDesc(i);
+                if (!buffer) {
+                    std::printf("[ShaderManager] Shader '%s': cbuffer '%s' reflection missing in %s\n",
+                                desc.name.c_str(), desc.materialParams.cbuffer.c_str(), stageName);
+                    return false;
+                }
+                if (buffer->Size < requiredSize) {
+                    std::printf("[ShaderManager] Shader '%s': cbuffer '%s' reflected size %u is smaller "
+                                "than declared fields (%u) in %s\n",
+                                desc.name.c_str(), desc.materialParams.cbuffer.c_str(),
+                                buffer->Size, requiredSize, stageName);
+                    return false;
+                }
+                if (outReflectedSize != 0 && outReflectedSize != buffer->Size) {
+                    std::printf("[ShaderManager] Shader '%s': cbuffer '%s' size mismatch between stages "
+                                "(%u vs %u)\n",
+                                desc.name.c_str(), desc.materialParams.cbuffer.c_str(),
+                                outReflectedSize, buffer->Size);
+                    return false;
+                }
+                outReflectedSize = buffer->Size;
+                for (const auto& field : desc.materialParams.fields) {
+                    const Diligent::ShaderCodeVariableDesc* variable = nullptr;
+                    for (Diligent::Uint32 v = 0; v < buffer->NumVariables; ++v) {
+                        if (buffer->pVariables[v].Name &&
+                            field.name == buffer->pVariables[v].Name) {
+                            variable = &buffer->pVariables[v];
+                            break;
+                        }
+                    }
+                    if (!variable) {
+                        std::printf("[ShaderManager] Shader '%s': declared field '%s' not found in "
+                                    "cbuffer '%s' (%s)\n",
+                                    desc.name.c_str(), field.name.c_str(),
+                                    desc.materialParams.cbuffer.c_str(), stageName);
+                        return false;
+                    }
+                    const uint32_t fieldSize = materialParamComponents(field.type) * 4u;
+                    if (variable->Offset != field.offset) {
+                        std::printf("[ShaderManager] Shader '%s': field '%s' offset mismatch in "
+                                    "cbuffer '%s' (%s): declared %u, reflected %u\n",
+                                    desc.name.c_str(), field.name.c_str(),
+                                    desc.materialParams.cbuffer.c_str(), stageName,
+                                    field.offset, variable->Offset);
+                        return false;
+                    }
+                    if (field.offset + fieldSize > buffer->Size) {
+                        std::printf("[ShaderManager] Shader '%s': field '%s' extends past cbuffer '%s' "
+                                    "size in %s\n",
+                                    desc.name.c_str(), field.name.c_str(),
+                                    desc.materialParams.cbuffer.c_str(), stageName);
+                        return false;
+                    }
+                }
+                foundAny = true;
+            }
+            return true;
+        };
+
+        if (!validateStage(vs, "vertex shader") || !validateStage(ps, "pixel shader")) return false;
+        if (!foundAny) {
+            std::printf("[ShaderManager] Shader '%s': declared cbuffer '%s' not found in shader "
+                        "reflection\n",
+                        desc.name.c_str(), desc.materialParams.cbuffer.c_str());
+            return false;
+        }
+        return true;
+    }
+
+    std::optional<MaterialPSOResult> ShaderManager::createMaterialPSO(const MaterialShaderDesc& desc,
+                                                                       bool skinned) {
+        if (desc.legacy && !desc.legacyBuiltinPipeline.empty()) return std::nullopt;
+        if (desc.module.empty()) {
+            std::printf("[ShaderManager] Shader '%s' has no module\n", desc.name.c_str());
+            return std::nullopt;
+        }
+        if (desc.vertexLayout != "mesh") {
+            std::printf("[ShaderManager] Shader '%s': unsupported vertexLayout '%s' (Stage 1 supports 'mesh')\n",
+                        desc.name.c_str(), desc.vertexLayout.c_str());
             return std::nullopt;
         }
 
-        auto specs = resolveSpecializations(tmpl.category, tmpl.featureFlags);
-        auto* rs = resolveStatesForTemplate(tmpl);
-        if (!rs) {
-            std::printf("[ShaderManager] No render states for '%s'\n", tmpl.fullName.c_str());
-            return std::nullopt;
-        }
-
-        auto vs = compileSlangSpecialized(cat->module, "vertexMain",
-                                          Diligent::SHADER_TYPE_VERTEX, specs);
-        auto ps = compileSlangSpecialized(cat->module, "fragmentMain",
-                                          Diligent::SHADER_TYPE_PIXEL, specs);
+        const bool needsReflection = desc.materialParams.declared();
+        auto vs = compileShader(desc.rootId, desc.module, desc.vertexEntry,
+                                Diligent::SHADER_TYPE_VERTEX, desc.specializations, desc.defines,
+                                needsReflection);
+        auto ps = compileShader(desc.rootId, desc.module, desc.fragmentEntry,
+                                Diligent::SHADER_TYPE_PIXEL, desc.specializations, desc.defines,
+                                needsReflection);
         if (!vs || !ps) {
-            std::printf("[ShaderManager] Failed to compile material '%s'\n", tmpl.fullName.c_str());
+            std::printf("[ShaderManager] Failed to compile material '%s'\n", desc.name.c_str());
+            return std::nullopt;
+        }
+
+        uint32_t reflectedMaterialParamSize = 0;
+        if (needsReflection &&
+            !validateMaterialParams(desc, vs.RawPtr(), ps.RawPtr(), reflectedMaterialParamSize)) {
             return std::nullopt;
         }
 
         auto ci = basePSOCreateInfo();
-        std::string psoName = "mat:" + tmpl.fullName;
+        const std::string psoName = "mat:" + desc.name + (skinned ? ":skinned" : "");
         ci.PSODesc.Name = psoName.c_str();
         ci.pVS = vs;
         ci.pPS = ps;
         ci.GraphicsPipeline.PrimitiveTopology = Diligent::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
-        applyRenderStates(ci, *rs);
+        const RenderStateDesc rs = desc.hasInlineRenderStates
+                                       ? desc.inlineRenderStates
+                                       : resolveShaderRenderStates(desc, {}, &m_config);
+        applyRenderStates(ci, rs);
 
         // Input layout: position(3) + normal(3) + uv0(2) + boneIndices(4) + boneWeights(4)
-        // Always 5 elements — non-skinned meshes get identity bone data (index=0, weight=1,0,0,0)
-        // ATTRIB3 (bone indices) is 4×UINT8 = 4 bytes: Mesh packs the four bone indices into a
-        // single uint32 (bi0 | bi1<<8 | bi2<<16 | bi3<<24), which is exactly an RGBA8_UINT vector
-        // unpacked to uint4 in the shader. Declaring it as 4×UINT32 (16 bytes) would desync the
-        // vertex stride (64 vs the real 52) and read every later attribute from garbage.
+        // Always 5 elements — non-skinned meshes get identity bone data (index=0, weight=1,0,0,0).
         Diligent::LayoutElement layoutElements[5];
         layoutElements[0] = {0, 0, 3, Diligent::VT_FLOAT32, Diligent::False};
         layoutElements[1] = {1, 0, 3, Diligent::VT_FLOAT32, Diligent::False};
@@ -195,26 +380,32 @@ namespace render::shader {
         ci.GraphicsPipeline.InputLayout.LayoutElements = layoutElements;
         ci.GraphicsPipeline.InputLayout.NumElements = 5;
 
-        // Slang flattens the generic material resources to mangled names
-        // (gMaterial_diffuseTexture_0, gMaterial_diffuseSampler_0, ...) that don't match
-        // the semantic config/template names. Rather than declare each by name, make ALL
-        // shader resources DYNAMIC so they can be bound by reflection at draw time
-        // (textures by semantic role, samplers to a shared default). PerFrame is set per
-        // draw too. This keeps the generic shaders and respects the untouchable template DB.
         ci.PSODesc.ResourceLayout.DefaultVariableType =
             Diligent::SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
 
-        BuiltinPSO result;
+        MaterialPSOResult result;
         m_device->CreateGraphicsPipelineState(ci, &result.pso);
         if (!result.pso) {
-            std::printf("[ShaderManager] Failed to create material PSO '%s'\n",
-                        tmpl.fullName.c_str());
+            std::printf("[ShaderManager] Failed to create material PSO '%s'\n", desc.name.c_str());
             return std::nullopt;
         }
 
         result.pso->CreateShaderResourceBinding(&result.srb, true);
-        std::printf("[ShaderManager] Created material PSO '%s'\n", tmpl.fullName.c_str());
+        result.hasMaterialParams = desc.materialParams.declared();
+        result.materialParamBufferSize = desc.materialParams.declared()
+                                             ? std::max(reflectedMaterialParamSize,
+                                                        desc.materialParams.requiredSize())
+                                             : 0;
+        std::printf("[ShaderManager] Created material PSO '%s'\n", desc.name.c_str());
         return result;
+    }
+
+    std::optional<MaterialPSOResult> ShaderManager::createMaterialPSO(const RenderTemplate& tmpl,
+                                                                       bool skinned) {
+        const uint64_t hash = core::math::Hash64::hashString(tmpl.fullName, 0);
+        const auto* desc = resolveMaterialShader({ "", hash, {} });
+        if (!desc) return std::nullopt;
+        return createMaterialPSO(*desc, skinned);
     }
 
     // --- Render state application ---
@@ -324,6 +515,15 @@ namespace render::shader {
         desc.AddressV  = parseAddressMode(preset.addressV);
         desc.AddressW  = Diligent::TEXTURE_ADDRESS_CLAMP;
         desc.MaxAnisotropy = static_cast<Diligent::Uint32>(preset.maxAnisotropy);
+    }
+
+    bool ShaderManager::buildSamplerDesc(const std::string& presetName,
+                                         Diligent::SamplerDesc& out) const {
+        const auto* preset = m_config.samplerPreset(presetName);
+        if (!preset) return false;
+        out = Diligent::SamplerDesc{};
+        applySamplerPreset(out, *preset);
+        return true;
     }
 
     Diligent::GraphicsPipelineStateCreateInfo ShaderManager::basePSOCreateInfo() const {
@@ -441,7 +641,7 @@ namespace render::shader {
         return it != m_builtinPSOs.end() ? &it->second : nullptr;
     }
 
-    // --- Template → render states resolution ---
+    // --- Template -> render states resolution (temporary Diesel adapter) ---
 
     const RenderStatePreset* ShaderManager::resolveStatesForTemplate(
         const RenderTemplate& tmpl, const std::string& technique) const
@@ -465,12 +665,9 @@ namespace render::shader {
         return m_config.renderStatePreset(statesName);
     }
 
-    // --- Specialization resolution (existing logic) ---
+    // --- Specialization resolution (temporary Diesel adapter) ---
 
     std::string ShaderManager::resolveMaterialType(const std::vector<std::string>& flags) {
-        // Category shaders spell the diffuse flag either "DIFFUSE_TEXTURE" (generic) or
-        // "DIFFUSE0_TEXTURE" (effect/particle); accept both so the latter doesn't fall
-        // through to the untextured FlatMaterial.
         bool hasDiffuse   = std::find(flags.begin(), flags.end(), "DIFFUSE_TEXTURE") != flags.end()
                          || std::find(flags.begin(), flags.end(), "DIFFUSE0_TEXTURE") != flags.end();
         bool hasNormal    = std::find(flags.begin(), flags.end(), "NORMALMAP") != flags.end();
@@ -483,9 +680,6 @@ namespace render::shader {
         if (hasTint && hasDiffuse)      return "TintedDiffuseMaterial";
         if (hasGSMA && hasNormal && hasDiffuse) return "PBRMaterial";
         if (hasOpacity && hasNormal && hasDiffuse) return "DiffuseNormalOpacityMaterial";
-        // Opacity is independent of normal mapping — requiring both sent the drill's
-        // contour material (ALPHA_MASKED:CONTOUR:DIFFUSE_TEXTURE:OPACITY_TEXTURE, no
-        // NORMALMAP) down to plain DiffuseMaterial, which never samples opacity at all.
         if (hasOpacity && hasDiffuse) return "DiffuseOpacityMaterial";
         if (hasNormal && hasDiffuse) return "DiffuseNormalMaterial";
         if (hasDiffuse) return "DiffuseMaterial";
@@ -516,10 +710,6 @@ namespace render::shader {
         if (category == "generic") {
             specs.push_back({"TLighting", resolveLightingType(featureFlags)});
             specs.push_back({"TTransform", resolveTransformType(featureFlags)});
-            // AlphaMask/AlphaMaskDefault existed in opacity_modifiers.slang but nothing ever
-            // selected them, which is the same loose end as RenderStates setting rs.alphaMask
-            // and no one reading it. generic.slang now takes TOpacity, so every generic
-            // pipeline must name one.
             specs.push_back({"TOpacity",
                 std::find(featureFlags.begin(), featureFlags.end(), "ALPHA_MASKED")
                     != featureFlags.end() ? "AlphaMaskDefault" : "NoOpacity"});

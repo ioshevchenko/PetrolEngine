@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "module": "core",
+  "shaders": [
+    {
+      "name": "engine/standard",
+      "module": "engine/standard.slang",
+      "vertexEntry": "vertexMain",
+      "fragmentEntry": "fragmentMain",
+      "vertexLayout": "mesh",
+      "renderStates": "opaque",
+      "textures": [
+        {
+          "slot": "diffuse_texture",
+          "resource": "g_DiffuseTexture",
+          "sampler": "aniso_wrap",
+          "fallback": "white"
+        }
+      ]
+    }
+  ]
+}

@@ -266,6 +266,36 @@ Builtin shaders are simpler:
 - Own cbuffer + vertex layout
 - Direct computation in fragment shader
 
+## Stage 1: modular shaders (`modules/<id>/shaders/`)
+
+Module shaders live in `modules/<id>/shaders/` next to the module manifest. The engine
+loads `shaders.json` from the core root and from every initialized module directory
+(sorted by module id) and compiles `.slang` files from the owning root with the core root
+on the Slang search path.
+
+- Shader names use `<moduleId>/*`; the `engine/*` prefix is reserved for the core.
+- A duplicate shader name across roots is rejected with a diagnostic.
+- `shaders.json` version 1 fields: `name`, `module`, `vertexEntry`, `fragmentEntry`,
+  `vertexLayout` (Stage 1 supports `"mesh"`), `renderStates` (preset name or inline
+  object with `depth_enable`, `depth_write`, `depth_func`, `cull_mode`, `blend_enable`,
+  `src_blend`, `dst_blend`, `color_write`, `depth_bias`, `slope_bias`), `defines`,
+  `variants` (`when` flags -> `defines` / `renderStates`), `textures` (`slot`, `resource`,
+  `sampler` preset, `fallback` = `white` | `black` | `flatNormal` | `transparent`), and
+  `materialParams` (`cbuffer`, `register`, `fields` with `name`, `type`, `offset`,
+  `default`).
+- Explicit material shader names resolve through `shaders.json`, then module name
+  resolvers, then the core fallback `engine/standard` (with a one-time diagnostic).
+  Legacy Diesel `templateHash` materials continue through the temporary
+  `RenderTemplateTable` adapter and keep their old `PerFrame`/`MaterialConstants` layout.
+- New shaders import `engine.frame` for the canonical `PerFrame` cbuffer
+  (`g_MVP`, `g_World`, `g_WorldIT`, `g_CameraPos`, `g_LightDir`, `g_Time`, `g_Params`).
+  The renderer fills real camera position and scene time for Stage 1 shaders.
+- Optional `PerMaterial` cbuffer parameters are validated through Diligent/Slang
+  reflection at PSO creation; declared field names/offsets must match.
+- Texture resources bind by exact `TextureSlotDesc::resource`; sampler variables follow
+  the `g_DiffuseTexture` -> `g_DiffuseSampler` naming convention (or
+  `<resource>_sampler` / `<resource>Sampler`).
+
 ## Slang specifics
 
 - Modules use `import engine.material` syntax (dots = directory separators)

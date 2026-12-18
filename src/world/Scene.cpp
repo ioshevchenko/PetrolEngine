@@ -663,6 +663,9 @@ namespace core {
             for (const auto& am : effectiveAtomMaterials) {
                 MeshInstance::AtomMaterial out;
                 out.templateHash = am.templateHash;
+                out.shader = am.shader;
+                out.flags = am.flags;
+                out.params = am.params;
                 out.textures = am.textures;
                 out.intensity = am.intensity;
                 out.alphaRef = am.alphaRef;
@@ -1045,6 +1048,9 @@ namespace core {
                 const auto it = matByName.find(am.materialNameHash);
                 if (it == matByName.end()) continue;
                 am.templateHash = it->second.templateHash;
+                am.shader = it->second.shader;
+                am.flags = it->second.flags;
+                am.params = it->second.params;
                 am.textures = it->second.textures;
                 am.intensity = it->second.intensity;
                 am.alphaRef = it->second.alphaRef;
@@ -1258,6 +1264,10 @@ namespace core {
     void Scene::renderWithCamera(const render::Camera& cam, float aspect) const {
         auto camPos = cam.position();
         auto camRot = cam.rotation();
+        if (m_renderer) {
+            m_renderer->setSceneFrameInfo(camPos.x, camPos.y, camPos.z,
+                                          static_cast<float>(m_timeSeconds));
+        }
 
         auto right = camRot.xAxis();
         auto forward = camRot.yAxis();
@@ -1393,10 +1403,8 @@ namespace core {
         struct DrawCmd {
             render::Mesh* mesh;
             Diligent::float4x4 mvp, model;
-            uint64_t templateHash;
-            const std::vector<std::pair<std::string, std::string>>* textures;
-            float intensity;
-            float alphaRef;
+            render::MaterialDrawData material;
+            std::string sortKey;
             bool skinned;
             bool blended;
             std::vector<render::SkinBoneMatrix> skinPalette;
@@ -1522,7 +1530,7 @@ namespace core {
                     const auto &am = mi.atomMaterials[ai];
                     if (!am.colorPass)
                         continue; // shadow_caster_only participates only in the shadow pass
-                    if (am.templateHash == 0) continue;
+                    if (am.shader.empty() && am.templateHash == 0) continue;
                     const auto &ra = mi.renderAtoms[ai];
                     std::vector<render::SkinBoneMatrix> atomPalette;
                     if (skinPalPtr) {
@@ -1531,11 +1539,26 @@ namespace core {
                         else
                             atomPalette = skinPalette;
                     }
+                    render::MaterialDrawData material;
+                    material.shader = am.shader;
+                    material.flags = &am.flags;
+                    material.legacyTemplateHash = am.templateHash;
+                    material.textures = &am.textures;
+                    material.params = &am.params;
+                    material.intensity = am.intensity;
+                    material.alphaRef = am.alphaRef;
+                    material.colorPass = am.colorPass;
+                    std::string sortKey = am.shader;
+                    sortKey += '|';
+                    sortKey += std::to_string(am.templateHash);
+                    for (const auto& flag : am.flags) {
+                        sortKey += '|';
+                        sortKey += flag;
+                    }
                     drawQueue.push_back(DrawCmd{
-                        &mi.mesh, mvp, model,
-                        am.templateHash, &am.textures, am.intensity, am.alphaRef,
+                        &mi.mesh, mvp, model, material, std::move(sortKey),
                         skinPalPtr != nullptr,
-                        m_renderer->isMaterialBlended(am.templateHash),
+                        m_renderer->isMaterialBlended(material),
                         std::move(atomPalette),
                         ra.baseIndex, ra.triangleCount * 3u
                     });
@@ -1554,13 +1577,13 @@ namespace core {
                   [](const DrawCmd& a, const DrawCmd& b) {
                       if (a.blended != b.blended) return !a.blended; // opaque first
                       if (a.blended) return false;                   // both blended: keep order
-                      if (a.templateHash != b.templateHash) return a.templateHash < b.templateHash;
+                      if (a.sortKey != b.sortKey) return a.sortKey < b.sortKey;
                       return a.skinned < b.skinned;
                   });
         m_renderer->resetDrawState();
         for (auto& c : drawQueue) {
             const bool useRange = c.numIndices > 0;
-            m_renderer->drawMesh(*c.mesh, c.mvp, c.model, c.templateHash, *c.textures, c.intensity, c.alphaRef,
+            m_renderer->drawMesh(*c.mesh, c.mvp, c.model, c.material,
                                  c.skinned ? &c.skinPalette : nullptr,
                                  useRange ? &c.baseIndex : nullptr,
                                  useRange ? &c.numIndices : nullptr);

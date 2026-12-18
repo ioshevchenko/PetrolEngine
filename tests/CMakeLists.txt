@@ -83,6 +83,14 @@ target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Physics)
 target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Network)
 add_test(NAME unit COMMAND PetrolEngine.Tests)
 
+add_executable(PetrolEngine.ShaderDescTests test_main.cpp shader_desc_test.cpp)
+target_compile_features(PetrolEngine.ShaderDescTests PRIVATE cxx_std_20)
+target_include_directories(PetrolEngine.ShaderDescTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(PetrolEngine.ShaderDescTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(PetrolEngine.ShaderDescTests PRIVATE PETROL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(PetrolEngine.ShaderDescTests PRIVATE PetrolEngine.Render PetrolEngine.Core)
+add_test(NAME shader_desc COMMAND PetrolEngine.ShaderDescTests)
+
 # Dynamic C++ test modules link the shared engine DLL and are loaded by the host tests.
 function(petrol_add_module_host_test_plugin target output_name)
     add_library(${target} SHARED module_test_plugin.cpp)

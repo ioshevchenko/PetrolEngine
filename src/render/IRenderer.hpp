@@ -1,5 +1,6 @@
 #pragma once
 #include "Font/Font.h"
+#include "MaterialDrawData.hpp"
 #include "core/Color.hpp"
 #include "Rect.hpp"
 
@@ -60,6 +61,9 @@ namespace render {
         // opaque geometry sorted by material (fast) and blended geometry afterwards in submission
         // order (correct). 0 / unknown = opaque.
         virtual bool isMaterialBlended(uint64_t /*templateHash*/) { return false; }
+        virtual bool isMaterialBlended(const MaterialDrawData& data) {
+            return isMaterialBlended(data.legacyTemplateHash);
+        }
         virtual void loadTexture(const std::string& path) = 0;
         virtual void drawBitmap(float x, float y, float w, float h, const std::string& texture, const core::Color& color, render::Rect rect, bool wrap = false, float rotation = 0.f, const std::string& renderTemplate = {}, BlendMode blend = BlendMode::Normal) = 0;
         virtual core::math::Vector3 textureSize(const std::string& path) = 0;

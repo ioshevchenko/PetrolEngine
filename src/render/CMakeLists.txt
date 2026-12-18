@@ -10,6 +10,7 @@ add_library(${PROJECT_NAME}.Render SHARED
         Viewport.hpp
         Viewport.cpp
         IRenderer.hpp
+        MaterialDrawData.hpp
         RendererState.cpp
         TextureAssetProvider.cpp
         TextureAssetProvider.hpp
@@ -49,14 +50,19 @@ add_library(${PROJECT_NAME}.Render SHARED
         StateInstance.hpp
         Shader/RenderTemplateTable.cpp
         Shader/RenderTemplateTable.hpp
-        Shader/SlangCompiler.cpp
-        Shader/SlangCompiler.hpp
         Shader/ShaderCache.cpp
         Shader/ShaderCache.hpp
+        Shader/ShaderDesc.cpp
+        Shader/ShaderDesc.hpp
+        Shader/ShaderIdentity.cpp
+        Shader/ShaderIdentity.hpp
         Shader/ShaderManager.cpp
         Shader/ShaderManager.hpp
+        Shader/ShaderRoot.hpp
         Shader/PipelineConfig.cpp
         Shader/PipelineConfig.hpp
+        Shader/SlangCompiler.cpp
+        Shader/SlangCompiler.hpp
 )
 
 target_link_libraries(${PROJECT_NAME}.Render

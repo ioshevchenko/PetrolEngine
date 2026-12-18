@@ -17,7 +17,7 @@ namespace render::shader {
         int maxAnisotropy     = 1;
     };
 
-    struct RenderStatePreset {
+    struct RenderStateDesc {
         bool depthEnable      = true;
         bool depthWrite       = true;
         std::string depthFunc = "less_equal";
@@ -29,6 +29,9 @@ namespace render::shader {
         float depthBias       = 0.f;
         float slopeBias       = 0.f;
     };
+
+    // Legacy alias kept for pipelines.xml and the temporary Diesel category adapter.
+    using RenderStatePreset = RenderStateDesc;
 
     struct InputElement {
         int index      = 0;

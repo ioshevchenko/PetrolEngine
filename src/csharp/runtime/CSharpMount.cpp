@@ -56,8 +56,11 @@ namespace csharp {
         constexpr char GeometryExtensionTag[4] = {'G', 'E', 'X', '1'};
         constexpr char RenderAtomsTag[4] = {'R', 'A', 'T', '1'};
         constexpr char ColliderGeometryTag[4] = {'C', 'G', 'E', '1'};
+        constexpr char MaterialExtensionTag[4] = {'M', 'A', 'T', '2'};
         constexpr uint32_t MaxTextureDimension = 16384;
         constexpr uint32_t MaxMaterialTextures = 256;
+        constexpr uint32_t MaxMaterialFlags = 256;
+        constexpr uint32_t MaxMaterialParameters = 256;
         constexpr uint32_t MaxSceneEntities = 4096;
         constexpr uint32_t MaxSceneNodes = 8192;
         constexpr uint32_t MaxSceneMeshes = 8192;
@@ -588,6 +591,37 @@ namespace csharp {
             if (!reader.ok() || !std::isfinite(out.intensity) || !std::isfinite(out.alphaRef)) {
                 reader.fail();
                 return false;
+            }
+            if (reader.tryTag(MaterialExtensionTag)) {
+                out.shader = reader.string();
+                uint32_t flagCount = 0;
+                if (!readCount(reader, flagCount, MaxMaterialFlags)) return false;
+                out.flags.reserve(flagCount);
+                for (uint32_t i = 0; i < flagCount; ++i) {
+                    out.flags.push_back(reader.string());
+                    if (!reader.ok()) return false;
+                }
+                uint32_t paramCount = 0;
+                if (!readCount(reader, paramCount, MaxMaterialParameters)) return false;
+                out.params.reserve(paramCount);
+                for (uint32_t i = 0; i < paramCount; ++i) {
+                    core::MaterialParamValue param;
+                    param.name = reader.string();
+                    param.components = reader.u8();
+                    if (!reader.ok() || param.components < 1 || param.components > 4) {
+                        reader.fail();
+                        return false;
+                    }
+                    for (uint8_t c = 0; c < param.components; ++c) {
+                        param.values[c] = reader.f32();
+                        if (!std::isfinite(param.values[c])) {
+                            reader.fail();
+                            return false;
+                        }
+                    }
+                    out.params.push_back(std::move(param));
+                }
+                if (!reader.ok()) return false;
             }
             return true;
         }

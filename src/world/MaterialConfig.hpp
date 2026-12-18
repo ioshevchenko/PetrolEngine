@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/MaterialParam.hpp"
 #include "render/Model/ModelAsset.hpp"
 
 namespace core {
@@ -17,6 +18,9 @@ namespace core {
     struct ResolvedMaterial {
         uint64_t templateHash = 0;
         uint64_t nameHash = 0; // material slot name hash (from the .model Material chunk)
+        std::string shader;    // explicit neutral shader id (e.g. "source/lightmapped"), or empty
+        std::vector<std::string> flags;
+        std::vector<core::MaterialParamValue> params;
         std::vector<std::pair<std::string, std::string>> textures;
         float intensity = 1.0f; // material <variable name="intensity"> (dims additive effects)
         float alphaRef = 0.5f;  // material <variable name="alpha_ref"> (alpha-test threshold)

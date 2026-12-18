@@ -9,6 +9,9 @@
 #include <slang.h>
 #include <slang-com-ptr.h>
 
+#include "ShaderDesc.hpp"
+#include "ShaderRoot.hpp"
+
 namespace render::shader {
 
     struct CompiledShader {
@@ -17,21 +20,18 @@ namespace render::shader {
         std::string errorLog;
     };
 
-    struct TypeSpecialization {
-        std::string typeParamName;   // "TMaterial"
-        std::string concreteType;    // "DiffuseNormalMaterial"
-    };
-
     class SlangCompiler {
     public:
-        SlangCompiler(const std::string& shaderDir);
+        explicit SlangCompiler(std::vector<ShaderRoot> roots);
         ~SlangCompiler();
 
         SlangCompiler(const SlangCompiler&) = delete;
         SlangCompiler& operator=(const SlangCompiler&) = delete;
 
-        // Compile with type specialization (Slang generics)
+        // Compile with type specialization (Slang generics). `rootId` selects the owning
+        // shader root; its directory is searched before the core root and other roots.
         CompiledShader compile(
+            const std::string& rootId,
             const std::string& modulePath,
             const std::string& entryPoint,
             SlangStage stage,
@@ -42,6 +42,7 @@ namespace render::shader {
 
         // Compile to HLSL string (fallback)
         CompiledShader compileToHLSL(
+            const std::string& rootId,
             const std::string& modulePath,
             const std::string& entryPoint,
             SlangStage stage,
@@ -49,19 +50,24 @@ namespace render::shader {
             const std::vector<std::string>& defines = {}
         );
 
+        [[nodiscard]] const ShaderRoot* findRoot(const std::string& rootId) const;
+
     private:
         Slang::ComPtr<slang::IGlobalSession> m_globalSession;
-        std::string m_shaderDir;
+        std::vector<ShaderRoot> m_roots;
+        std::string m_coreRoot;
 
-        // One persistent ISession per (target + defines) combination. Slang caches the
-        // modules it parses inside a session, so reusing it across compile() calls avoids
-        // re-parsing generic.slang (and its imports) for every entry point / material.
+        // One persistent ISession per (rootId + target + sorted defines) combination.
+        // Slang caches parsed modules inside a session, so reusing it across compile()
+        // calls avoids re-parsing shared imports for every entry point / material.
         std::unordered_map<std::string, Slang::ComPtr<slang::ISession>> m_sessions;
 
-        slang::ISession* sessionFor(SlangCompileTarget target,
+        slang::ISession* sessionFor(const std::string& rootId,
+                                    SlangCompileTarget target,
                                     const std::vector<std::string>& defines);
 
         CompiledShader compileInternal(
+            const std::string& rootId,
             const std::string& modulePath,
             const std::string& entryPoint,
             SlangStage stage,

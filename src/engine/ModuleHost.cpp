@@ -2,6 +2,7 @@
 
 #include "EngineModule.hpp"
 #include "ModuleCpp.hpp"
+#include "core/ModuleContext.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -36,22 +37,7 @@ using NativeHandle = void*;
 
 namespace {
 
-thread_local const std::string* g_activeModuleId = nullptr;
-
-struct ActiveModuleScope {
-    const std::string* previous = nullptr;
-
-    explicit ActiveModuleScope(const std::string* moduleId) noexcept : previous(g_activeModuleId) {
-        g_activeModuleId = moduleId;
-    }
-
-    ~ActiveModuleScope() {
-        g_activeModuleId = previous;
-    }
-
-    ActiveModuleScope(const ActiveModuleScope&) = delete;
-    ActiveModuleScope& operator=(const ActiveModuleScope&) = delete;
-};
+using core::InitializingModuleScope;
 
 std::string lowerAscii(std::string text) {
     for (char& ch : text) {
@@ -274,7 +260,7 @@ std::string ModuleHost::currentPlatformId() {
 }
 
 std::string_view ModuleHost::currentInitializingModuleId() noexcept {
-    return g_activeModuleId ? std::string_view(*g_activeModuleId) : std::string_view{};
+    return core::currentInitializingModuleId();
 }
 
 std::vector<std::filesystem::path> ModuleHost::standardSearchDirectories(
@@ -550,7 +536,7 @@ bool ModuleHost::loadOne(const ModuleManifest& manifest, std::unique_ptr<LoadedM
     bool initialized = false;
     std::string initFailure;
     {
-        ActiveModuleScope activeScope(&manifest.id);
+        InitializingModuleScope activeScope(manifest.id);
         try {
             initialized = instance->initialize(m_engineModules);
         } catch (const std::exception& exception) {
@@ -923,11 +909,17 @@ std::vector<std::string> ModuleHost::initializedModuleIds() const {
 }
 
 std::vector<std::filesystem::path> ModuleHost::initializedModuleDirectories() const {
-    std::vector<std::filesystem::path> result;
-    std::set<std::filesystem::path> seen;
+    std::vector<std::pair<std::string, std::filesystem::path>> entries;
     for (const auto& record : m_loaded) {
         if (!record || !record->initialized || record->manifestPath.empty()) continue;
-        const auto directory = record->manifestPath.parent_path();
+        entries.emplace_back(record->id, record->manifestPath.parent_path());
+    }
+    std::sort(entries.begin(), entries.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::vector<std::filesystem::path> result;
+    std::set<std::filesystem::path> seen;
+    for (const auto& [id, directory] : entries) {
+        (void)id;
         std::error_code ec;
         const auto canonical = std::filesystem::weakly_canonical(directory, ec);
         const auto key = ec ? directory.lexically_normal() : canonical;

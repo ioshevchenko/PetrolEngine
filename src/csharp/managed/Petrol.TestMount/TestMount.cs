@@ -157,7 +157,14 @@ public sealed class TestMount : BaseGameMount
                 .SetTexture("color", "textures/checker")
                 .SetIntensity(1.5f)
                 .SetAlphaRef(0.25f)
-                .SetColorPass(true);
+                .SetColorPass(true)
+                .SetShader("source/lightmapped")
+                .SetFlag("ALPHA_TEST")
+                .AddFlag("NO_CULL")
+                .SetParameter("alphaRef", 0.25f)
+                .SetParameter("offset", new Vec2(1f, 2f))
+                .SetParameter("tint", new Vec3(0.5f, 0.75f, 1f))
+                .SetParameter("color", new Vec4(0.1f, 0.2f, 0.3f, 0.4f));
             var scene = new SceneBuilder
             {
                 Kind = SceneAssetKind.Scene,

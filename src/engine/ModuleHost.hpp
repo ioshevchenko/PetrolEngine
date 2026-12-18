@@ -92,7 +92,8 @@ public:
     [[nodiscard]] const std::vector<std::filesystem::path>& discoveredLibraries() const noexcept;
 
     [[nodiscard]] std::vector<std::string> initializedModuleIds() const;
-    // Directories containing manifests of initialized modules, without duplicates.
+    // Directories containing manifests of initialized modules, without duplicates,
+    // sorted by module id for deterministic resource/shader root discovery.
     [[nodiscard]] std::vector<std::filesystem::path> initializedModuleDirectories() const;
     [[nodiscard]] bool isInitialized(std::string_view id) const noexcept;
     [[nodiscard]] std::size_t initializedCount() const noexcept;

@@ -706,9 +706,14 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
 
     render::font::FontManager::instance()->setRenderer(gfx.get());
 
+    std::vector<std::filesystem::path> moduleShaderDirs;
+    for (const auto& moduleDir : engineModules.dynamicModuleHost().initializedModuleDirectories()) {
+        moduleShaderDirs.push_back(moduleDir / "shaders");
+    }
+
     try {
         if (!engine->init(argc, argv, basePath, gfx.get(), makePackageSource, makeRuntime, assetsDir,
-                          platformLanguage, configureRuntimeMounts)) {
+                          platformLanguage, configureRuntimeMounts, moduleShaderDirs)) {
             return SDL_APP_FAILURE;
         }
     } catch (const std::exception& error) {
@@ -724,7 +729,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
     {
         if (!gfx->shaderManager()) {
             const auto base = std::filesystem::path(basePath);
-            gfx->initShaderSystem(base / "shaders", base / "cache" / "shaders");
+            gfx->initShaderSystem(base / "shaders", base / "cache" / "shaders", moduleShaderDirs);
         }
         core::package::IPackageSource* packageSource = nullptr;
         if (auto* packages = core::manager::PackageManager::instance())

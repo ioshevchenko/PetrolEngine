@@ -53,7 +53,8 @@ namespace core {
         bool init(int argc, char* argv[], const std::string& basePath, render::DiligentRenderer* renderer,
                   PackageSourceFactory makePackageSource, const GameRuntimeFactory& makeRuntime,
                   const std::filesystem::path& assetsDir,
-                  const std::string& platformLanguage = {}, ConfigureGameMounts configureGameMounts = nullptr);
+                  const std::string& platformLanguage = {}, ConfigureGameMounts configureGameMounts = nullptr,
+                  const std::vector<std::filesystem::path>& moduleShaderDirs = {});
         void update(float dt);
         void addOverlay(std::unique_ptr<IRuntimeOverlay> overlay);
         void shutdown();
