@@ -2,16 +2,9 @@
 #include <algorithm>
 
 namespace render {
-    Mesh::Mesh(Diligent::IRenderDevice *device, const model::GeometryData &geometryData, const model::TopologyData &topologyData) {
+    Mesh::Mesh(Diligent::IRenderDevice *device, const model::GeometryData &geometryData,
+               const model::TopologyData &topologyData) {
         m_isSkinned = geometryData.hasBones;
-
-        struct Vertex {
-            float px, py, pz;
-            float nx, ny, nz;
-            float u, v;
-            uint32_t boneIdx0;
-            float boneW0, boneW1, boneW2, boneW3;
-        };
 
         std::vector<Vertex> vertices(geometryData.vertexCount);
         for (uint32_t i = 0; i < geometryData.vertexCount; i++) {
@@ -37,11 +30,6 @@ namespace render {
             }
 
             if (m_isSkinned && i < geometryData.blendIndices.size()) {
-                // Pack four bone indices into the RGBA8_UINT attribute. Each MUST be clamped
-                // to [0, MAX_SKIN_BONES-1] and masked to 8 bits: an out-of-range index makes the
-                // shader sample g_BonePalette past its 128 entries (undefined → garbage matrix →
-                // exploded mesh). With the palette held at identity (bind pose) any valid index
-                // yields the rest position, so clamping is safe here.
                 constexpr uint32_t kMaxBone = 127;
                 auto& bi = geometryData.blendIndices[i];
                 uint32_t b0 = std::min(bi[0], kMaxBone);
@@ -54,10 +42,6 @@ namespace render {
             }
 
             if (m_isSkinned && i < geometryData.blendWeights.size()) {
-                // Normalize so the four weights sum to 1. Under an identity palette the skinned
-                // position is (Σw)·pos, so weights that don't sum to 1 (a partially-read or
-                // unnormalized channel) scale vertices away from the body — the other half of the
-                // mask/hat explosion. A degenerate (near-zero) sum falls back to the first bone.
                 auto& bw = geometryData.blendWeights[i];
                 float sum = bw[0] + bw[1] + bw[2] + bw[3];
                 if (sum > 1e-4f) {
@@ -80,6 +64,9 @@ namespace render {
             }
         }
 
+        const bool hasExtData = !geometryData.uv1.empty() || !geometryData.colors.empty() ||
+                                !geometryData.tangents.empty() || !geometryData.binormals.empty();
+
         Diligent::BufferDesc VBDesc;
         VBDesc.Name      = m_isSkinned ? "Skinned mesh vertex buffer" : "Mesh vertex buffer";
         VBDesc.Usage     = Diligent::USAGE_IMMUTABLE;
@@ -89,6 +76,51 @@ namespace render {
         Diligent::BufferData VBData;
         VBData.pData    = vertices.data();
         VBData.DataSize = VBDesc.Size;
+
+        std::vector<ExtVertex> extVertices;
+        if (hasExtData) {
+            extVertices.resize(geometryData.vertexCount);
+            for (uint32_t i = 0; i < geometryData.vertexCount; ++i) {
+                auto& ext = extVertices[i];
+                if (i < geometryData.uv1.size()) {
+                    ext.u1 = geometryData.uv1[i][0];
+                    ext.v1 = geometryData.uv1[i][1];
+                } else {
+                    ext.u1 = 0.f; ext.v1 = 0.f;
+                }
+                if (i < geometryData.colors.size()) {
+                    ext.r = geometryData.colors[i][0];
+                    ext.g = geometryData.colors[i][1];
+                    ext.b = geometryData.colors[i][2];
+                    ext.a = geometryData.colors[i][3];
+                } else {
+                    ext.r = 1.f; ext.g = 1.f; ext.b = 1.f; ext.a = 1.f;
+                }
+                if (i < geometryData.tangents.size()) {
+                    ext.tx = geometryData.tangents[i].x;
+                    ext.ty = geometryData.tangents[i].y;
+                    ext.tz = geometryData.tangents[i].z;
+                } else {
+                    ext.tx = 1.f; ext.ty = 0.f; ext.tz = 0.f;
+                }
+                if (i < geometryData.binormals.size()) {
+                    ext.bx = geometryData.binormals[i].x;
+                    ext.by = geometryData.binormals[i].y;
+                    ext.bz = geometryData.binormals[i].z;
+                } else {
+                    ext.bx = 0.f; ext.by = 1.f; ext.bz = 0.f;
+                }
+            }
+        }
+
+        Diligent::BufferDesc ExtVBDesc;
+        ExtVBDesc.Name      = "Mesh extended vertex buffer";
+        ExtVBDesc.Usage     = Diligent::USAGE_IMMUTABLE;
+        ExtVBDesc.BindFlags = Diligent::BIND_VERTEX_BUFFER;
+        ExtVBDesc.Size      = extVertices.size() * sizeof(ExtVertex);
+        Diligent::BufferData ExtVBData;
+        ExtVBData.pData    = extVertices.data();
+        ExtVBData.DataSize = ExtVBDesc.Size;
 
         Diligent::BufferDesc IBDesc;
         IBDesc.Name      = m_isSkinned ? "Skinned mesh index buffer" : "Mesh index buffer";
@@ -112,6 +144,8 @@ namespace render {
         // skip GPU buffer creation when no device is bound.
         if (device) {
             device->CreateBuffer(VBDesc, &VBData, &m_vertexBuffer);
+            if (hasExtData)
+                device->CreateBuffer(ExtVBDesc, &ExtVBData, &m_extVertexBuffer);
             device->CreateBuffer(IBDesc, &IBData, &m_indexBuffer);
         }
         m_indexCount = static_cast<uint32_t>(indices.size());
@@ -119,6 +153,10 @@ namespace render {
 
     Diligent::IBuffer *Mesh::vertexBuffer() {
         return m_vertexBuffer;
+    }
+
+    Diligent::IBuffer *Mesh::extVertexBuffer() {
+        return m_extVertexBuffer;
     }
 
     Diligent::IBuffer *Mesh::indexBuffer() {

@@ -61,6 +61,8 @@ public sealed class ModelBuilder
     public List<Vec3> Positions { get; } = new();
     public List<Vec3> Normals { get; } = new();
     public List<Vec2> Uvs { get; } = new();
+    public List<Vec2> Uv1 { get; } = new();
+    public List<Vec4> Colors { get; } = new();
     public List<Vec3> Binormals { get; } = new();
     public List<Vec3> Tangents { get; } = new();
     public List<BlendIndex4> BlendIndices { get; } = new();
@@ -106,7 +108,7 @@ public sealed class ModelBuilder
     }
 
     internal readonly record struct GeometrySnapshot(
-        Vec3[] Positions, Vec3[] Normals, Vec2[] Uvs,
+        Vec3[] Positions, Vec3[] Normals, Vec2[] Uvs, Vec2[] Uv1, Vec4[] Colors,
         Vec3[] Binormals, Vec3[] Tangents,
         BlendIndex4[] BlendIndices, BlendWeight4[] BlendWeights, bool HasBones,
         uint[] Indices, int TriangleCount);
@@ -122,6 +124,10 @@ public sealed class ModelBuilder
             throw new InvalidOperationException("Model normals must be empty or match the vertex count.");
         if (Uvs.Count != 0 && Uvs.Count != vertexCount)
             throw new InvalidOperationException("Model UVs must be empty or match the vertex count.");
+        if (Uv1.Count != 0 && Uv1.Count != vertexCount)
+            throw new InvalidOperationException("Model UV1s must be empty or match the vertex count.");
+        if (Colors.Count != 0 && Colors.Count != vertexCount)
+            throw new InvalidOperationException("Model colors must be empty or match the vertex count.");
         if (Binormals.Count != 0 && Binormals.Count != vertexCount)
             throw new InvalidOperationException("Model binormals must be empty or match the vertex count.");
         if (Tangents.Count != 0 && Tangents.Count != vertexCount)
@@ -152,6 +158,18 @@ public sealed class ModelBuilder
         {
             ResourceWire.RequireFinite(uv.X, nameof(uv.X));
             ResourceWire.RequireFinite(uv.Y, nameof(uv.Y));
+        }
+        foreach (var uv in Uv1)
+        {
+            ResourceWire.RequireFinite(uv.X, nameof(uv.X));
+            ResourceWire.RequireFinite(uv.Y, nameof(uv.Y));
+        }
+        foreach (var color in Colors)
+        {
+            ResourceWire.RequireFinite(color.X, nameof(color.X));
+            ResourceWire.RequireFinite(color.Y, nameof(color.Y));
+            ResourceWire.RequireFinite(color.Z, nameof(color.Z));
+            ResourceWire.RequireFinite(color.W, nameof(color.W));
         }
         foreach (var binormal in Binormals)
         {
@@ -188,6 +206,8 @@ public sealed class ModelBuilder
             Positions.ToArray(),
             Normals.ToArray(),
             Uvs.ToArray(),
+            Uv1.ToArray(),
+            Colors.ToArray(),
             Binormals.ToArray(),
             Tangents.ToArray(),
             BlendIndices.ToArray(),
@@ -255,9 +275,10 @@ public sealed class ModelBuilder
             writer.Write(index);
         // Optional advanced-channel extension. Omitted when empty/default so existing
         // geometry bodies keep their exact wire prefix and bytes.
-        if (geometry.Binormals.Length != 0 || geometry.Tangents.Length != 0 ||
-            geometry.BlendIndices.Length != 0 || geometry.BlendWeights.Length != 0 ||
-            geometry.HasBones)
+        var writeGex1 = geometry.Binormals.Length != 0 || geometry.Tangents.Length != 0 ||
+                        geometry.BlendIndices.Length != 0 || geometry.BlendWeights.Length != 0 ||
+                        geometry.HasBones || geometry.Uv1.Length != 0 || geometry.Colors.Length != 0;
+        if (writeGex1)
         {
             writer.Write(ResourceWire.GeometryExtensionTag);
             writer.Write((uint)geometry.Binormals.Length);
@@ -291,6 +312,24 @@ public sealed class ModelBuilder
                 writer.Write(blendWeight.W);
             }
             writer.Write((byte)(geometry.HasBones ? 1 : 0));
+        }
+        if (geometry.Uv1.Length != 0 || geometry.Colors.Length != 0)
+        {
+            writer.Write(ResourceWire.GeometryExtensionTag2);
+            writer.Write((uint)geometry.Uv1.Length);
+            foreach (var uv in geometry.Uv1)
+            {
+                writer.Write(uv.X);
+                writer.Write(uv.Y);
+            }
+            writer.Write((uint)geometry.Colors.Length);
+            foreach (var color in geometry.Colors)
+            {
+                writer.Write(color.X);
+                writer.Write(color.Y);
+                writer.Write(color.Z);
+                writer.Write(color.W);
+            }
         }
     }
 
@@ -1891,6 +1930,7 @@ internal static class ResourceWire
 
     internal static readonly byte[] Magic = { (byte)'P', (byte)'B', (byte)'R', (byte)'1' };
     internal static readonly byte[] GeometryExtensionTag = { (byte)'G', (byte)'E', (byte)'X', (byte)'1' };
+    internal static readonly byte[] GeometryExtensionTag2 = { (byte)'G', (byte)'E', (byte)'X', (byte)'2' };
     internal static readonly byte[] RenderAtomsTag = { (byte)'R', (byte)'A', (byte)'T', (byte)'1' };
     internal static readonly byte[] ColliderGeometryTag = { (byte)'C', (byte)'G', (byte)'E', (byte)'1' };
 

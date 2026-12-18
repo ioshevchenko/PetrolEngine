@@ -54,6 +54,7 @@ namespace csharp {
         constexpr uint32_t MaxModelTriangles = 1'000'000;
         constexpr uint32_t MaxSkinBoneIndex = 127;
         constexpr char GeometryExtensionTag[4] = {'G', 'E', 'X', '1'};
+        constexpr char GeometryExtensionTag2[4] = {'G', 'E', 'X', '2'};
         constexpr char RenderAtomsTag[4] = {'R', 'A', 'T', '1'};
         constexpr char ColliderGeometryTag[4] = {'C', 'G', 'E', '1'};
         constexpr char MaterialExtensionTag[4] = {'M', 'A', 'T', '2'};
@@ -406,6 +407,8 @@ namespace csharp {
             std::vector<core::math::Vector3> positions;
             std::vector<core::math::Vector3> normals;
             std::vector<std::pair<float, float>> uvs;
+            std::vector<std::array<float, 2>> uv1;
+            std::vector<std::array<float, 4>> colors;
             std::vector<core::math::Vector3> binormals;
             std::vector<core::math::Vector3> tangents;
             std::vector<std::array<uint32_t, 4>> blendIndices;
@@ -517,6 +520,37 @@ namespace csharp {
                 out.hasBones = reader.boolean();
                 if (!reader.ok()) return false;
             }
+            if (reader.tryTag(GeometryExtensionTag2)) {
+                uint32_t uv1Count = 0;
+                if (!readCount(reader, uv1Count, MaxModelVertices)) return false;
+                if (uv1Count != 0 && uv1Count != vertexCount) return false;
+                out.uv1.reserve(uv1Count);
+                for (uint32_t i = 0; i < uv1Count; ++i) {
+                    const float u = reader.f32();
+                    const float v = reader.f32();
+                    if (!reader.ok() || !std::isfinite(u) || !std::isfinite(v)) {
+                        reader.fail();
+                        return false;
+                    }
+                    out.uv1.push_back({u, v});
+                }
+                uint32_t colorCount = 0;
+                if (!readCount(reader, colorCount, MaxModelVertices)) return false;
+                if (colorCount != 0 && colorCount != vertexCount) return false;
+                out.colors.reserve(colorCount);
+                for (uint32_t i = 0; i < colorCount; ++i) {
+                    std::array<float, 4> color{};
+                    for (float& c : color) {
+                        c = reader.f32();
+                        if (!std::isfinite(c)) {
+                            reader.fail();
+                            return false;
+                        }
+                    }
+                    out.colors.push_back(color);
+                }
+                if (!reader.ok()) return false;
+            }
             return reader.ok();
         }
 
@@ -527,6 +561,8 @@ namespace csharp {
             geometry.positions = std::move(parsed.positions);
             geometry.normals = std::move(parsed.normals);
             geometry.uvs = std::move(parsed.uvs);
+            geometry.uv1 = std::move(parsed.uv1);
+            geometry.colors = std::move(parsed.colors);
             geometry.binormals = std::move(parsed.binormals);
             geometry.tangents = std::move(parsed.tangents);
             geometry.blendIndices = std::move(parsed.blendIndices);
@@ -686,6 +722,8 @@ namespace csharp {
             geometry.positions = std::move(parsed.positions);
             geometry.normals = std::move(parsed.normals);
             geometry.uvs = std::move(parsed.uvs);
+            geometry.uv1 = std::move(parsed.uv1);
+            geometry.colors = std::move(parsed.colors);
             geometry.binormals = std::move(parsed.binormals);
             geometry.tangents = std::move(parsed.tangents);
             geometry.blendIndices = std::move(parsed.blendIndices);

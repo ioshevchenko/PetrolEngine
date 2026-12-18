@@ -150,6 +150,8 @@ namespace csharp {
             mesh.geometry.positions = geometry->positions;
             mesh.geometry.normals = geometry->normals;
             mesh.geometry.uvs = geometry->uvs;
+            mesh.geometry.uv1 = geometry->uv1;
+            mesh.geometry.colors = geometry->colors;
             mesh.geometry.binormals = geometry->binormals;
             mesh.geometry.tangents = geometry->tangents;
             mesh.geometry.blendIndices = geometry->blendIndices;

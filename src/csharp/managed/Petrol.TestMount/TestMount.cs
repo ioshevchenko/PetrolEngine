@@ -8,6 +8,7 @@ public sealed class TestMount : BaseGameMount
     private const string LazyAssetPath = "lazy/fixture";
     private const string AssetExtension = "bin";
     private const string BuiltModelPath = "built/model";
+    private const string BuiltExtModelPath = "built/ext_model";
     private const string BuiltTexturePath = "built/texture";
     private const string BuiltMaterialPath = "built/material";
     private const string BuiltVisibleMaterialPath = "built/visible_material";
@@ -107,6 +108,27 @@ public sealed class TestMount : BaseGameMount
             GC.Collect();
             GC.WaitForPendingFinalizers();
             return resource;
+        });
+
+        context.RegisterResourceLoader(ResourceType.Model, BuiltExtModelPath, () =>
+        {
+            var builder = new ModelBuilder { Name = "ext_model" };
+            for (var i = 0; i < 3; i++)
+                builder.AddVertex(new Vec3(i, i * 2f, 0f), new Vec3(0f, 0f, 1f), new Vec2(i * 0.25f, 0.5f));
+            builder.Uv1.Add(new Vec2(0.1f, 0.2f));
+            builder.Uv1.Add(new Vec2(0.3f, 0.4f));
+            builder.Uv1.Add(new Vec2(0.5f, 0.6f));
+            builder.Colors.Add(new Vec4(1f, 0.5f, 0.25f, 1f));
+            builder.Colors.Add(new Vec4(0.2f, 0.4f, 0.6f, 0.8f));
+            builder.Colors.Add(new Vec4(0f, 0f, 0f, 0.5f));
+            builder.Tangents.Add(new Vec3(1f, 0f, 0f));
+            builder.Tangents.Add(new Vec3(0f, 1f, 0f));
+            builder.Tangents.Add(new Vec3(0f, 0f, 1f));
+            builder.Binormals.Add(new Vec3(0f, 1f, 0f));
+            builder.Binormals.Add(new Vec3(0f, 0f, 1f));
+            builder.Binormals.Add(new Vec3(1f, 0f, 0f));
+            builder.AddTriangle(0, 1, 2);
+            return builder.Build();
         });
 
         context.RegisterResourceLoader(ResourceType.Texture, BuiltTexturePath, () =>

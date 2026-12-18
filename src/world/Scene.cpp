@@ -338,6 +338,8 @@ namespace core {
                                                       p.z * scale.z));
             dst.normals = src.normals;
             dst.uvs = src.uvs;
+            dst.uv1 = src.uv1;
+            dst.colors = src.colors;
             dst.binormals = src.binormals;
             dst.tangents = src.tangents;
             dst.blendIndices = src.blendIndices;
@@ -565,6 +567,8 @@ namespace core {
                         effectiveGeometry.positions = resolvedGeometry->positions;
                         effectiveGeometry.normals = resolvedGeometry->normals;
                         effectiveGeometry.uvs = resolvedGeometry->uvs;
+                        effectiveGeometry.uv1 = resolvedGeometry->uv1;
+                        effectiveGeometry.colors = resolvedGeometry->colors;
                         effectiveGeometry.binormals = resolvedGeometry->binormals;
                         effectiveGeometry.tangents = resolvedGeometry->tangents;
                         effectiveGeometry.blendIndices = resolvedGeometry->blendIndices;
@@ -595,6 +599,8 @@ namespace core {
             geometry.positions = effectiveGeometry.positions;
             geometry.normals = effectiveGeometry.normals;
             geometry.uvs = effectiveGeometry.uvs;
+            geometry.uv1 = effectiveGeometry.uv1;
+            geometry.colors = effectiveGeometry.colors;
             geometry.binormals = effectiveGeometry.binormals;
             geometry.tangents = effectiveGeometry.tangents;
             geometry.blendIndices = effectiveGeometry.blendIndices;

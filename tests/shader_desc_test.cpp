@@ -1,6 +1,7 @@
 #include "test_main.hpp"
 
 #include "core/ModuleContext.hpp"
+#include "render/Mesh.hpp"
 #include "render/Shader/ShaderCache.hpp"
 #include "render/Shader/ShaderDesc.hpp"
 #include "render/Shader/ShaderIdentity.hpp"
@@ -137,6 +138,26 @@ TEST_CASE(shader_desc_parses_valid_document_with_variants_and_inline_states) {
     CHECK(std::find(defines.begin(), defines.end(), "ALPHA_TEST") != defines.end());
     const auto states = resolveShaderRenderStates(desc, {"NO_CULL"}, nullptr);
     CHECK_EQ(states.cullMode, std::string("none"));
+}
+
+TEST_CASE(shader_desc_parses_mesh_ext_layout_and_vertex_strides_are_stable) {
+    CHECK_EQ(sizeof(render::Mesh::Vertex), size_t(52));
+    CHECK_EQ(sizeof(render::Mesh::ExtVertex), size_t(48));
+
+    constexpr std::string_view kJson = R"({
+      "version": 1,
+      "module": "source",
+      "shaders": [{
+        "name": "source/lightmapped",
+        "module": "lightmapped.slang",
+        "vertexLayout": "mesh_ext"
+      }]
+    })";
+    std::vector<MaterialShaderDesc> out;
+    std::string error;
+    CHECK(parseShaderDescDocument(kJson, "source", out, &error));
+    CHECK_EQ(out.size(), size_t(1));
+    if (!out.empty()) CHECK_EQ(out[0].vertexLayout, std::string("mesh_ext"));
 }
 
 TEST_CASE(shader_desc_parses_core_shaders_json) {

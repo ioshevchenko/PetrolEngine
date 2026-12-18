@@ -413,6 +413,23 @@ namespace render {
         makeFallback("FlatNormalFallback", 0xFFFF8080u, m_pFlatNormalTexView); // (128,128,255,255)
         makeFallback("TransparentFallback", 0x00000000u, m_pTransparentTexView);
 
+        {
+            Mesh::ExtVertex ext{};
+            ext.u1 = ext.v1 = 0.f;
+            ext.r = ext.g = ext.b = ext.a = 1.f;
+            ext.tx = 1.f; ext.ty = 0.f; ext.tz = 0.f;
+            ext.bx = 0.f; ext.by = 1.f; ext.bz = 0.f;
+            Diligent::BufferDesc desc;
+            desc.Name = "DefaultExtVertex";
+            desc.Size = sizeof(ext);
+            desc.Usage = Diligent::USAGE_IMMUTABLE;
+            desc.BindFlags = Diligent::BIND_VERTEX_BUFFER;
+            Diligent::BufferData data;
+            data.pData = &ext;
+            data.DataSize = sizeof(ext);
+            m_pDevice->CreateBuffer(desc, &data, &m_pDefaultExtVertexBuffer);
+        }
+
         std::printf("[render] Shader system initialized: shaders=%s cache=%s moduleRoots=%zu\n",
                     shaderDir.string().c_str(), cacheDir.string().c_str(), moduleRoots.size());
     }
@@ -863,9 +880,15 @@ namespace render {
         m_pImmediateContext->CommitShaderResources(srb,
             Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
 
-        Diligent::IBuffer* pBuffs[] = {mesh.vertexBuffer()};
-        Diligent::Uint64 offsets[] = {0};
-        m_pImmediateContext->SetVertexBuffers(0, 1, pBuffs, offsets,
+        Diligent::IBuffer* pBuffs[2] = {mesh.vertexBuffer(), nullptr};
+        Diligent::Uint64 offsets[2] = {0, 0};
+        uint32_t vertexBufferCount = 1;
+        if (psoInfo && psoInfo->desc.vertexLayout == "mesh_ext") {
+            pBuffs[1] = mesh.extVertexBuffer();
+            if (!pBuffs[1]) pBuffs[1] = m_pDefaultExtVertexBuffer.RawPtr();
+            if (pBuffs[1]) vertexBufferCount = 2;
+        }
+        m_pImmediateContext->SetVertexBuffers(0, vertexBufferCount, pBuffs, offsets,
             Diligent::RESOURCE_STATE_TRANSITION_MODE_TRANSITION,
             Diligent::SET_VERTEX_BUFFERS_FLAG_RESET);
 

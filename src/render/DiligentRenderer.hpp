@@ -50,6 +50,7 @@ namespace render {
         Diligent::RefCntAutoPtr<Diligent::IBuffer> m_pBuffer;
         Diligent::RefCntAutoPtr<Diligent::ITexture> m_pBlurSrcTex;
         Diligent::RefCntAutoPtr<Diligent::IBuffer> m_pMeshCB;
+        Diligent::RefCntAutoPtr<Diligent::IBuffer> m_pDefaultExtVertexBuffer;
         Diligent::RefCntAutoPtr<Diligent::IBuffer> m_pSkinCB;
         Diligent::RefCntAutoPtr<Diligent::IBuffer> m_pTextVB;
         Diligent::RefCntAutoPtr<Diligent::IBuffer> m_pTextCB;

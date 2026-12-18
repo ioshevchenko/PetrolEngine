@@ -191,7 +191,7 @@ int main(int argc, char* argv[]) {
                 "Managed mount did not discover its installation directory");
 
         require(registry.enableMount("csharp-fixture", 7), "Could not enable the managed mount");
-        output.expect({"[C#] mount mounted", "[C#] loaders 1/12/13"});
+        output.expect({"[C#] mount mounted", "[C#] loaders 1/13/14"});
         auto mountSource = registry.sourceFor("csharp-fixture");
         auto source = std::static_pointer_cast<csharp::CSharpPackageSource>(mountSource);
         require(source != nullptr, "Enabled managed mount has no C# package source");
@@ -216,6 +216,7 @@ int main(int argc, char* argv[]) {
                 "Lazy managed resource was not indexed");
         require(hasAsset(source, "built/visible_material", "material") &&
                     hasAsset(source, "built/model", "model") &&
+                    hasAsset(source, "built/ext_model", "model") &&
                     hasAsset(source, "built/texture", "texture") &&
                     hasAsset(source, "built/material", "material") &&
                     hasAsset(source, "built/scene", "scene") &&
@@ -228,9 +229,10 @@ int main(int argc, char* argv[]) {
                     hasRef(binRefs, "discovered/from_directory", "bin"),
                 "findByExtension did not expose the managed asset catalog");
         const auto modelRefs = source->findByExtension(hashText("model"));
-        require(modelRefs.size() == 5 &&
+        require(modelRefs.size() == 6 &&
                     hasRef(modelRefs, "lazy/fixture", "model") &&
                     hasRef(modelRefs, "built/model", "model") &&
+                    hasRef(modelRefs, "built/ext_model", "model") &&
                     hasRef(modelRefs, "built/model_missing", "model") &&
                     hasRef(modelRefs, "built/model_error", "model") &&
                     hasRef(modelRefs, "built/model_mismatch", "model"),
@@ -319,6 +321,23 @@ int main(int argc, char* argv[]) {
         require(builtModelAgain && builtModelAgain->model &&
                     builtModelAgain->model->objects.at(0).hashName == hashText("cube#1"),
                 "Built model resolution was not cached");
+
+        // Built model with GEX1 + GEX2 (uv1, vertex colors, tangent/binormal).
+        auto builtExtModel = source->readResource(hashText("built/ext_model"), hashText("model"));
+        require(builtExtModel && builtExtModel->model &&
+                    !builtExtModel->model->geometries.empty(),
+                "Built extended model resource did not resolve");
+        if (builtExtModel && builtExtModel->model && !builtExtModel->model->geometries.empty()) {
+            const auto& geometry = builtExtModel->model->geometries.begin()->second;
+            require(geometry.vertexCount == 3 && geometry.uv1.size() == 3 &&
+                        geometry.colors.size() == 3 && geometry.tangents.size() == 3 &&
+                        geometry.binormals.size() == 3,
+                    "GEX2 vertex attributes did not round-trip");
+            require(geometry.uv1[1][0] == 0.3f && geometry.uv1[1][1] == 0.4f &&
+                        geometry.colors[1][0] == 0.2f && geometry.colors[1][3] == 0.8f &&
+                        geometry.tangents[2].z == 1.f && geometry.binormals[1].z == 1.f,
+                    "GEX2 vertex attribute values were incorrect");
+        }
 
         // Built texture round-trip.
         auto builtTexture = source->readResource(hashText("built/texture"), hashText("texture"));
@@ -1418,7 +1437,7 @@ int main(int argc, char* argv[]) {
 
         // Mounting again builds a fresh source; the previous snapshot stays intact.
         require(registry.enableMount("csharp-fixture", 7), "Could not re-enable the managed mount");
-        output.expect({"[C#] mount mounted", "[C#] loaders 1/12/13"});
+        output.expect({"[C#] mount mounted", "[C#] loaders 1/13/14"});
         require(bridge.activeSourceCount() == 1 &&
                     core::SceneAssetLoaderRegistry::instance().findLoader(
                         csharp::CSharpResourceBridge::LoaderId) != nullptr,
@@ -1496,7 +1515,7 @@ int main(int argc, char* argv[]) {
             output.expect({"[C#] mount initialized"});
             require(registry.enableMount("csharp-fixture", 7),
                     "Could not re-enable after partial mount failure");
-            output.expect({"[C#] mount mounted", "[C#] loaders 1/12/13"});
+            output.expect({"[C#] mount mounted", "[C#] loaders 1/13/14"});
             require(render::model::resolveModelAsset("built/model", "model").has_value(),
                     "Neutral model provider did not recover after partial mount failure");
             require(registry.disableMount("csharp-fixture"),
@@ -1533,7 +1552,7 @@ int main(int argc, char* argv[]) {
             for (int i = 0; i < 12; ++i) {
                 require(registry.enableMount("csharp-fixture", 7),
                         "Could not enable mount during concurrent read stress");
-                output.expect({"[C#] mount mounted", "[C#] loaders 1/12/13"});
+                output.expect({"[C#] mount mounted", "[C#] loaders 1/13/14"});
                 auto freshMountSource = registry.sourceFor("csharp-fixture");
                 auto fresh = std::static_pointer_cast<csharp::CSharpPackageSource>(freshMountSource);
                 require(fresh != nullptr, "Stress mount has no C# package source");

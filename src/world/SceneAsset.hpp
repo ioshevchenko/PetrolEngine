@@ -122,6 +122,8 @@ namespace core {
         std::vector<math::Vector3> positions;
         std::vector<math::Vector3> normals;
         std::vector<std::pair<float, float>> uvs;
+        std::vector<std::array<float, 2>> uv1;
+        std::vector<std::array<float, 4>> colors;
         std::vector<math::Vector3> binormals;
         std::vector<math::Vector3> tangents;
         std::vector<std::array<uint32_t, 4>> blendIndices;

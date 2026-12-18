@@ -296,8 +296,9 @@ namespace render::shader {
             std::printf("[ShaderManager] Shader '%s' has no module\n", desc.name.c_str());
             return std::nullopt;
         }
-        if (desc.vertexLayout != "mesh") {
-            std::printf("[ShaderManager] Shader '%s': unsupported vertexLayout '%s' (Stage 1 supports 'mesh')\n",
+        const bool meshExt = desc.vertexLayout == "mesh_ext";
+        if (desc.vertexLayout != "mesh" && !meshExt) {
+            std::printf("[ShaderManager] Shader '%s': unsupported vertexLayout '%s' (expected 'mesh' or 'mesh_ext')\n",
                         desc.name.c_str(), desc.vertexLayout.c_str());
             return std::nullopt;
         }
@@ -332,16 +333,24 @@ namespace render::shader {
                                        : resolveShaderRenderStates(desc, {}, &m_config);
         applyRenderStates(ci, rs);
 
-        // Input layout: position(3) + normal(3) + uv0(2) + boneIndices(4) + boneWeights(4)
-        // Always 5 elements — non-skinned meshes get identity bone data (index=0, weight=1,0,0,0).
-        Diligent::LayoutElement layoutElements[5];
+        // VB0: position(3) + normal(3) + uv0(2) + boneIndices(4x u8) + boneWeights(4) = 52 bytes.
+        // mesh_ext additionally binds VB1 with uv1, color0, tangent, binormal (ATTRIB5..8).
+        Diligent::LayoutElement layoutElements[9];
         layoutElements[0] = {0, 0, 3, Diligent::VT_FLOAT32, Diligent::False};
         layoutElements[1] = {1, 0, 3, Diligent::VT_FLOAT32, Diligent::False};
         layoutElements[2] = {2, 0, 2, Diligent::VT_FLOAT32, Diligent::False};
         layoutElements[3] = {3, 0, 4, Diligent::VT_UINT8,   Diligent::False};
         layoutElements[4] = {4, 0, 4, Diligent::VT_FLOAT32, Diligent::False};
+        uint32_t layoutCount = 5;
+        if (meshExt) {
+            layoutElements[5] = {5, 1, 2, Diligent::VT_FLOAT32, Diligent::False};
+            layoutElements[6] = {6, 1, 4, Diligent::VT_FLOAT32, Diligent::False};
+            layoutElements[7] = {7, 1, 3, Diligent::VT_FLOAT32, Diligent::False};
+            layoutElements[8] = {8, 1, 3, Diligent::VT_FLOAT32, Diligent::False};
+            layoutCount = 9;
+        }
         ci.GraphicsPipeline.InputLayout.LayoutElements = layoutElements;
-        ci.GraphicsPipeline.InputLayout.NumElements = 5;
+        ci.GraphicsPipeline.InputLayout.NumElements = layoutCount;
 
         ci.PSODesc.ResourceLayout.DefaultVariableType =
             Diligent::SHADER_RESOURCE_VARIABLE_TYPE_DYNAMIC;
