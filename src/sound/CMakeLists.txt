@@ -1,0 +1,9 @@
+cmake_minimum_required(VERSION 3.13)
+
+add_library(${PROJECT_NAME}.Sound SHARED main.cpp)
+
+install(TARGETS ${PROJECT_NAME}.Sound
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}   # Windows DLL
+        LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}   # Linux / macOS
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+)

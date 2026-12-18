@@ -1,0 +1,21 @@
+include_guard()
+
+# Choose the dependency wrapper definitions matching the consumer configuration.
+set(_petrol_engine_config "${CMAKE_BUILD_TYPE}")
+if(NOT _petrol_engine_config)
+    set(_petrol_engine_config "Release")
+endif()
+set(_petrol_engine_deps "${CMAKE_CURRENT_LIST_DIR}/PetrolEngineDependencies-${_petrol_engine_config}.cmake")
+if(NOT EXISTS "${_petrol_engine_deps}")
+    file(GLOB _petrol_engine_dep_candidates "${CMAKE_CURRENT_LIST_DIR}/PetrolEngineDependencies-*.cmake")
+    if(_petrol_engine_dep_candidates)
+        list(SORT _petrol_engine_dep_candidates)
+        list(GET _petrol_engine_dep_candidates 0 _petrol_engine_deps)
+    else()
+        message(FATAL_ERROR "PetrolEngine SDK dependency definitions are missing from ${CMAKE_CURRENT_LIST_DIR}")
+    endif()
+endif()
+include("${_petrol_engine_deps}")
+include("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineTargets.cmake")
+
+set(PetrolEngine_FOUND TRUE)

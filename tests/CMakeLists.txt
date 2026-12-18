@@ -1,0 +1,225 @@
+add_executable(PetrolEngine.Tests
+    test_main.cpp
+    smoke_test.cpp
+    timer_manager_test.cpp
+    xml_reader_tolerance_test.cpp
+    ipackagesource_test.cpp
+    mountmanager_test.cpp
+    ip_transport_test.cpp
+    charactermover_test.cpp
+    spherecast_test.cpp
+    unitmover_test.cpp
+    unit_dependencies_network_test.cpp
+    animblender_test.cpp
+    animation_fade_test.cpp
+    attachment_transform_test.cpp
+    link_transform_test.cpp
+    unit_state_rules_test.cpp
+    animation_format_test.cpp
+    animation_loader_test.cpp
+    format_decoder_chain_test.cpp
+    game_mode_test.cpp
+    language_test.cpp
+    module_manifest_test.cpp
+    input_layout_test.cpp
+    frame_profiler_test.cpp
+    scripting_registry_test.cpp
+    script_callback_test.cpp
+    polar_test.cpp
+    screenprojection_test.cpp
+    animation_pose_application_test.cpp
+    cullsphere_test.cpp
+    color_test.cpp
+    navfield_test.cpp
+    navigationsystem_test.cpp
+    navsearchservice_test.cpp
+    coverfield_test.cpp
+    obstaclefield_test.cpp
+    navlinkfilter_test.cpp
+    navtrackerstate_test.cpp
+    pausegating_test.cpp
+    # TODO(build): re-enable once PetrolEngine.Tests carries Diligent include dirs —
+    # render_visibility_test.cpp -> GameObject.hpp -> Mesh.hpp needs Buffer.h. Broken since
+    # a8ee06c (Aug 26), unrelated to the civilian plan.
+    #   render_visibility_test.cpp
+    inviewquery_test.cpp
+    raycastservice_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/InViewQuery.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/Navigation/NavField.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/Navigation/NavSearchService.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/Navigation/CoverField.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/Navigation/ObstacleField.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/Navigation/NavLinkFilter.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/Navigation/NavigationSystem.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/WorldRegistries.cpp
+    # Neutral scripting lifetime/reference sources compiled directly into this
+    # lightweight test binary instead of linking a full scripting backend.
+    ${CMAKE_SOURCE_DIR}/src/scripting/ScriptRefRegistry.cpp
+    ${CMAKE_SOURCE_DIR}/src/scripting/ScriptCallback.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/GameMode.cpp
+    ${CMAKE_SOURCE_DIR}/src/engine/ModuleManifest.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/Font/Font.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/Font/FontLoader.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/Model/ModelLoader.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/SceneNode.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/AnimExpression.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/Animation.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/StateInstance.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/AnimationStateMachine.cpp
+    ${CMAKE_SOURCE_DIR}/src/world/Animation/AnimationController.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/LightIntensityTable.cpp
+    ${CMAKE_SOURCE_DIR}/src/render/Skeleton.cpp
+)
+target_compile_features(PetrolEngine.Tests PRIVATE cxx_std_20)
+target_include_directories(PetrolEngine.Tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(PetrolEngine.Tests PRIVATE PETROL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_include_directories(PetrolEngine.Tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+if(CMAKE_DL_LIBS)
+    target_link_libraries(PetrolEngine.Tests PRIVATE ${CMAKE_DL_LIBS})
+endif()
+target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Core)
+target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Input)
+target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Physics)
+target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Network)
+add_test(NAME unit COMMAND PetrolEngine.Tests)
+
+# Dynamic C++ test modules link the shared engine DLL and are loaded by the host tests.
+function(petrol_add_module_host_test_plugin target output_name)
+    add_library(${target} SHARED module_test_plugin.cpp)
+    target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    target_link_libraries(${target} PRIVATE PetrolEngine.Engine)
+    set_target_properties(${target} PROPERTIES OUTPUT_NAME ${output_name})
+endfunction()
+
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.Alpha alpha)
+target_compile_definitions(PetrolEngine.ModuleTest.Alpha PRIVATE PETROL_TEST_MODULE_ID="alpha")
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.Beta beta)
+target_compile_definitions(PetrolEngine.ModuleTest.Beta PRIVATE PETROL_TEST_MODULE_ID="beta")
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.WrongBuildId wrong_build_id)
+target_compile_definitions(PetrolEngine.ModuleTest.WrongBuildId PRIVATE
+    PETROL_TEST_MODULE_ID="wrong_build_id"
+    PETROL_TEST_MODULE_BUILD_ID="PetrolEngine-v1-WrongCompiler-Build"
+)
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.WrongId wrong_id)
+target_compile_definitions(PetrolEngine.ModuleTest.WrongId PRIVATE
+    PETROL_TEST_MODULE_ID="wrong_id"
+    PETROL_TEST_MODULE_EXPORTED_ID="different_id"
+)
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.InitFail init_fail)
+target_compile_definitions(PetrolEngine.ModuleTest.InitFail PRIVATE
+    PETROL_TEST_MODULE_ID="init_fail"
+    PETROL_TEST_MODULE_INIT_OK=0
+)
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.PumpAlpha pump_alpha)
+target_compile_definitions(PetrolEngine.ModuleTest.PumpAlpha PRIVATE
+    PETROL_TEST_MODULE_ID="pump_alpha"
+    PETROL_TEST_MODULE_PUMP=1
+)
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.PumpBeta pump_beta)
+target_compile_definitions(PetrolEngine.ModuleTest.PumpBeta PRIVATE
+    PETROL_TEST_MODULE_ID="pump_beta"
+    PETROL_TEST_MODULE_PUMP=1
+)
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.EngineHook engine_hook)
+target_compile_definitions(PetrolEngine.ModuleTest.EngineHook PRIVATE
+    PETROL_TEST_MODULE_ID="engine_hook"
+    PETROL_TEST_MODULE_HOOK=1
+)
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.EngineHookFail engine_hook_fail)
+target_compile_definitions(PetrolEngine.ModuleTest.EngineHookFail PRIVATE
+    PETROL_TEST_MODULE_ID="engine_hook_fail"
+    PETROL_TEST_MODULE_HOOK=1
+    PETROL_TEST_MODULE_INIT_OK=0
+)
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.ModeHook mode_hook)
+target_compile_definitions(PetrolEngine.ModuleTest.ModeHook PRIVATE
+    PETROL_TEST_MODULE_ID="mode_hook"
+    PETROL_TEST_MODULE_MODE_HOOK=1
+)
+petrol_add_module_host_test_plugin(PetrolEngine.ModuleTest.ModeHookFail mode_hook_fail)
+target_compile_definitions(PetrolEngine.ModuleTest.ModeHookFail PRIVATE
+    PETROL_TEST_MODULE_ID="mode_hook_fail"
+    PETROL_TEST_MODULE_MODE_HOOK=1
+    PETROL_TEST_MODULE_INIT_OK=0
+)
+
+add_executable(PetrolEngine.ModuleHostTests test_main.cpp module_host_test.cpp)
+target_compile_features(PetrolEngine.ModuleHostTests PRIVATE cxx_std_20)
+target_include_directories(PetrolEngine.ModuleHostTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(PetrolEngine.ModuleHostTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(PetrolEngine.ModuleHostTests PRIVATE PetrolEngine.Engine)
+add_dependencies(PetrolEngine.ModuleHostTests
+    PetrolEngine.ModuleTest.Alpha
+    PetrolEngine.ModuleTest.Beta
+    PetrolEngine.ModuleTest.WrongBuildId
+    PetrolEngine.ModuleTest.WrongId
+    PetrolEngine.ModuleTest.InitFail
+    PetrolEngine.ModuleTest.PumpAlpha
+    PetrolEngine.ModuleTest.PumpBeta
+    PetrolEngine.ModuleTest.EngineHook
+    PetrolEngine.ModuleTest.EngineHookFail
+    PetrolEngine.ModuleTest.ModeHook
+    PetrolEngine.ModuleTest.ModeHookFail
+)
+target_compile_definitions(PetrolEngine.ModuleHostTests PRIVATE
+    PETROL_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    PETROL_TEST_MODULE_ALPHA_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.Alpha>"
+    PETROL_TEST_MODULE_BETA_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.Beta>"
+    PETROL_TEST_MODULE_WRONG_BUILD_ID_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.WrongBuildId>"
+    PETROL_TEST_MODULE_WRONG_ID_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.WrongId>"
+    PETROL_TEST_MODULE_INIT_FAIL_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.InitFail>"
+    PETROL_TEST_MODULE_PUMP_ALPHA_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.PumpAlpha>"
+    PETROL_TEST_MODULE_PUMP_BETA_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.PumpBeta>"
+    PETROL_TEST_MODULE_ENGINE_HOOK_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.EngineHook>"
+    PETROL_TEST_MODULE_ENGINE_HOOK_FAIL_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.EngineHookFail>"
+    PETROL_TEST_MODULE_MODE_HOOK_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.ModeHook>"
+    PETROL_TEST_MODULE_MODE_HOOK_FAIL_LIB="$<TARGET_FILE:PetrolEngine.ModuleTest.ModeHookFail>"
+)
+if(CMAKE_DL_LIBS)
+    target_link_libraries(PetrolEngine.ModuleHostTests PRIVATE ${CMAKE_DL_LIBS})
+endif()
+add_test(NAME module_host COMMAND PetrolEngine.ModuleHostTests)
+
+if(PETROL_ENABLE_RMLUI)
+    add_executable(PetrolEngine.RmlUiTests test_main.cpp rmlui_test.cpp)
+    target_compile_features(PetrolEngine.RmlUiTests PRIVATE cxx_std_20)
+    target_include_directories(PetrolEngine.RmlUiTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(PetrolEngine.RmlUiTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(PetrolEngine.RmlUiTests PRIVATE PetrolEngine.RmlUi PetrolEngine.Core)
+    add_test(NAME rmlui COMMAND PetrolEngine.RmlUiTests)
+endif()
+
+if(PETROL_ENABLE_CSHARP)
+    add_executable(PetrolEngine.CSharpTests csharp_runtime_test.cpp)
+    target_link_libraries(PetrolEngine.CSharpTests PRIVATE PetrolEngine.CSharp)
+    if(PETROL_ENABLE_RMLUI)
+        target_link_libraries(PetrolEngine.CSharpTests PRIVATE PetrolEngine.RmlUi)
+        target_compile_definitions(PetrolEngine.CSharpTests PRIVATE PETROL_ENABLE_RMLUI)
+    endif()
+    add_dependencies(PetrolEngine.CSharpTests PetrolEngine.CSharp.TestMode)
+    get_target_property(csharp_test_assembly PetrolEngine.CSharp.TestMode PETROL_MANAGED_ASSEMBLY)
+    add_test(NAME csharp_runtime COMMAND PetrolEngine.CSharpTests
+        "${csharp_test_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>")
+
+    add_executable(PetrolEngine.CSharpMountTests csharp_mount_test.cpp)
+    target_compile_features(PetrolEngine.CSharpMountTests PRIVATE cxx_std_20)
+    target_link_libraries(PetrolEngine.CSharpMountTests PRIVATE PetrolEngine.CSharp)
+    add_dependencies(PetrolEngine.CSharpMountTests PetrolEngine.CSharp.TestMount)
+    get_target_property(csharp_mount_assembly PetrolEngine.CSharp.TestMount PETROL_MANAGED_ASSEMBLY)
+    add_test(NAME csharp_mount COMMAND PetrolEngine.CSharpMountTests
+        "${csharp_mount_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>")
+endif()
+
+add_executable(PetrolEngine.GameMountTests test_main.cpp gamemounts_test.cpp)
+target_link_libraries(PetrolEngine.GameMountTests PRIVATE PetrolEngine.Core)
+add_test(NAME game_mounts COMMAND PetrolEngine.GameMountTests)
+
+if(WIN32)
+    add_executable(PetrolEngine.HttpTests test_main.cpp http_request_test.cpp
+        ${CMAKE_SOURCE_DIR}/src/network/CurlRequestHandler.cpp)
+    target_compile_features(PetrolEngine.HttpTests PRIVATE cxx_std_20)
+    target_include_directories(PetrolEngine.HttpTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(PetrolEngine.HttpTests PRIVATE libcurl ws2_32)
+    add_test(NAME network_http COMMAND PetrolEngine.HttpTests)
+endif()

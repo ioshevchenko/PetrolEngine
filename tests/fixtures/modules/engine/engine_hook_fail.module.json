@@ -1,0 +1,8 @@
+{
+  "manifestVersion": 1,
+  "id": "engine_hook_fail",
+  "name": "Engine Module Hook Failure Test Module",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "petrol_module_descriptor"
+}

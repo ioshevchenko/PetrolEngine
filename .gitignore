@@ -1,0 +1,22 @@
+# Build outputs and local tooling state
+/build/
+/cmake-build-*/
+/.idea/
+/.cache/
+/.vs/
+/out/
+/bin/
+/compile_commands.json
+/mode.json
+*.user
+
+# Local third-party SDKs (not tracked; see README.md)
+/third_party/ffmpeg/
+/third_party/coral/
+/third_party/slang/bin/
+/third_party/slang/lib/
+/third_party/slang/include/
+/third_party/slang/doc/
+
+# Runtime logs
+stdout.txt

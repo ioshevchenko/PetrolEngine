@@ -1,0 +1,165 @@
+include(FetchContent)
+
+set(PETROL_CSHARP_TARGET_FRAMEWORK "net8.0" CACHE STRING "Target framework for the C# module")
+set_property(CACHE PETROL_CSHARP_TARGET_FRAMEWORK PROPERTY STRINGS net8.0 net9.0)
+if(NOT PETROL_CSHARP_TARGET_FRAMEWORK MATCHES "^net[89]\\.0$")
+    message(FATAL_ERROR "PETROL_CSHARP_TARGET_FRAMEWORK must be net8.0 or net9.0")
+endif()
+
+find_program(PETROL_DOTNET dotnet)
+if(NOT PETROL_DOTNET)
+    message(FATAL_ERROR "PETROL_ENABLE_CSHARP requires the .NET SDK")
+endif()
+
+set(coral_source "${PROJECT_SOURCE_DIR}/third_party/coral")
+if(NOT EXISTS "${coral_source}/Coral.Native")
+    if(POLICY CMP0135)
+        cmake_policy(SET CMP0135 NEW)
+    endif()
+    FetchContent_Declare(coral
+        URL https://codeload.github.com/StudioCherno/Coral/tar.gz/31a0a1b1b4673e678cd09371901f9b66629f14d2
+        URL_HASH SHA256=a693ed075a3f9b4e5dd1c5ca1ce34cc3845bca5eda1357f97bf72736d395704b)
+    FetchContent_MakeAvailable(coral)
+    set(coral_source "${coral_SOURCE_DIR}")
+endif()
+
+# nethost from the SDK locates hostfxr at runtime. On Windows the SDK's
+# static library uses the Release CRT, so use the import library.
+get_filename_component(dotnet_real "${PETROL_DOTNET}" REALPATH)
+get_filename_component(dotnet_root "${dotnet_real}" DIRECTORY)
+string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" processor)
+if(processor MATCHES "^(amd64|x86_64)$")
+    set(dotnet_arch x64)
+elseif(processor MATCHES "^(arm64|aarch64)$")
+    set(dotnet_arch arm64)
+else()
+    message(FATAL_ERROR "Coral requires a supported 64-bit target")
+endif()
+if(WIN32)
+    set(dotnet_rid "win-${dotnet_arch}")
+    set(nethost_file nethost.lib)
+elseif(APPLE)
+    set(dotnet_rid "osx-${dotnet_arch}")
+    set(nethost_file libnethost.a)
+else()
+    set(dotnet_rid "linux-${dotnet_arch}")
+    set(nethost_file libnethost.a)
+endif()
+string(SUBSTRING "${PETROL_CSHARP_TARGET_FRAMEWORK}" 3 1 dotnet_major)
+file(GLOB nethost_libraries
+    "${dotnet_root}/packs/Microsoft.NETCore.App.Host.${dotnet_rid}/${dotnet_major}.*/runtimes/${dotnet_rid}/native/${nethost_file}")
+if(NOT nethost_libraries)
+    message(FATAL_ERROR "Install the .NET ${dotnet_major} SDK host pack for ${dotnet_rid}")
+endif()
+list(SORT nethost_libraries COMPARE NATURAL ORDER DESCENDING)
+list(GET nethost_libraries 0 nethost_library)
+get_filename_component(nethost_include "${nethost_library}" DIRECTORY)
+
+file(GLOB coral_native CONFIGURE_DEPENDS "${coral_source}/Coral.Native/Source/Coral/*.cpp")
+add_library(Coral.Native STATIC ${coral_native})
+target_include_directories(Coral.Native SYSTEM PUBLIC "${coral_source}/Coral.Native/Include")
+target_include_directories(Coral.Native PRIVATE "${coral_source}/Coral.Native/Source" "${nethost_include}")
+target_precompile_headers(Coral.Native PRIVATE "${coral_source}/Coral.Native/Source/CoralPCH.hpp")
+set(coral_compat_header "${CMAKE_CURRENT_SOURCE_DIR}/runtime/CoralCompat.hpp")
+if(MSVC)
+    target_compile_options(Coral.Native PRIVATE "/FI${coral_compat_header}")
+else()
+    target_compile_options(Coral.Native PRIVATE "-include" "${coral_compat_header}")
+endif()
+target_link_libraries(Coral.Native PRIVATE "${nethost_library}" ${CMAKE_DL_LIBS})
+if(WIN32)
+    target_link_libraries(Coral.Native PRIVATE ole32)
+endif()
+
+set(managed_root "${CMAKE_CURRENT_SOURCE_DIR}/managed")
+set(managed_output "${CMAKE_CURRENT_BINARY_DIR}/managed")
+set(coral_project "${coral_source}/Coral.Managed/Coral.Managed-Static.csproj")
+set(api_project "${managed_root}/Petrol.Api/Petrol.Api.csproj")
+set(coral_dll "${managed_output}/Coral.Managed.dll")
+set(coral_config "${managed_output}/Coral.Managed.runtimeconfig.json")
+set(api_dll "${managed_output}/Petrol.Api.dll")
+file(GLOB_RECURSE coral_managed CONFIGURE_DEPENDS "${coral_source}/Coral.Managed/Source/*.cs")
+file(GLOB api_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.Api/*.cs")
+add_custom_command(
+    OUTPUT "${coral_dll}" "${coral_config}"
+    COMMAND "${PETROL_DOTNET}" build "${coral_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/coral-artifacts" -o "${managed_output}"
+        "-p:TargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}"
+        "-p:TargetFrameworks=${PETROL_CSHARP_TARGET_FRAMEWORK}"
+        -p:GenerateRuntimeConfigurationFiles=true
+    DEPENDS "${coral_project}" ${coral_managed} "${CMAKE_CURRENT_LIST_FILE}"
+    VERBATIM)
+add_custom_command(
+    OUTPUT "${api_dll}"
+    COMMAND "${PETROL_DOTNET}" build "${api_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/api-artifacts" -o "${managed_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}"
+    DEPENDS "${api_project}" ${api_sources} "${CMAKE_CURRENT_LIST_FILE}"
+    VERBATIM)
+set(debug_overlay_project "${managed_root}/Petrol.DebugOverlay/Petrol.DebugOverlay.csproj")
+set(debug_overlay_dll "${managed_output}/Petrol.DebugOverlay.dll")
+file(GLOB debug_overlay_sources CONFIGURE_DEPENDS
+    "${managed_root}/Petrol.DebugOverlay/*.cs"
+    "${managed_root}/Petrol.DebugOverlay/*.rml"
+    "${managed_root}/Petrol.DebugOverlay/*.rcss")
+add_custom_command(
+    OUTPUT "${debug_overlay_dll}"
+    COMMAND "${PETROL_DOTNET}" build "${debug_overlay_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/debug-overlay-artifacts" -o "${managed_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
+    DEPENDS "${debug_overlay_project}" ${debug_overlay_sources} "${api_dll}" "${CMAKE_CURRENT_LIST_FILE}"
+    VERBATIM)
+add_custom_target(PetrolEngine.CSharp.DebugOverlay DEPENDS "${debug_overlay_dll}")
+set(runtime_files "${coral_dll}" "${coral_config}" "${api_dll}" "${debug_overlay_dll}")
+if(WIN32)
+    list(APPEND runtime_files "${nethost_include}/nethost.dll")
+endif()
+add_custom_target(PetrolEngine.CSharp.Managed
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${runtime_files} "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    DEPENDS ${runtime_files}
+    VERBATIM)
+
+add_library(PetrolEngine.CSharp STATIC
+    runtime/CoralRuntime.cpp
+    runtime/CSharpHost.cpp
+    runtime/CSharpMount.cpp
+    runtime/CSharpResourceBridge.cpp
+    runtime/CSharpRuntime.cpp
+    runtime/CSharpOverlay.cpp)
+target_include_directories(PetrolEngine.CSharp PUBLIC "${PROJECT_SOURCE_DIR}/src")
+target_link_libraries(PetrolEngine.CSharp PUBLIC PetrolEngine.Engine PRIVATE Coral.Native)
+if(PETROL_ENABLE_RMLUI)
+    target_link_libraries(PetrolEngine.CSharp PRIVATE PetrolEngine.RmlUi)
+    target_compile_definitions(PetrolEngine.CSharp PRIVATE PETROL_ENABLE_RMLUI)
+endif()
+add_dependencies(PetrolEngine.CSharp PetrolEngine.CSharp.Managed)
+install(FILES ${runtime_files} DESTINATION "${CMAKE_INSTALL_BINDIR}")
+
+set(test_project "${managed_root}/Petrol.TestMode/Petrol.TestMode.csproj")
+set(test_output "${CMAKE_CURRENT_BINARY_DIR}/test-mode")
+file(GLOB test_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.TestMode/*.cs")
+add_custom_command(
+    OUTPUT "${test_output}/Petrol.TestMode.dll"
+    COMMAND "${PETROL_DOTNET}" build "${test_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/test-artifacts" -o "${test_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
+    DEPENDS "${test_project}" ${test_sources} "${api_dll}"
+    VERBATIM)
+add_custom_target(PetrolEngine.CSharp.TestMode DEPENDS "${test_output}/Petrol.TestMode.dll")
+set_property(TARGET PetrolEngine.CSharp.TestMode PROPERTY PETROL_MANAGED_ASSEMBLY
+    "${test_output}/Petrol.TestMode.dll")
+
+set(test_mount_project "${managed_root}/Petrol.TestMount/Petrol.TestMount.csproj")
+set(test_mount_output "${CMAKE_CURRENT_BINARY_DIR}/test-mount")
+file(GLOB test_mount_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.TestMount/*.cs")
+add_custom_command(
+    OUTPUT "${test_mount_output}/Petrol.TestMount.dll"
+    COMMAND "${PETROL_DOTNET}" build "${test_mount_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/test-mount-artifacts" -o "${test_mount_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
+    DEPENDS "${test_mount_project}" ${test_mount_sources} "${api_dll}"
+    VERBATIM)
+add_custom_target(PetrolEngine.CSharp.TestMount DEPENDS "${test_mount_output}/Petrol.TestMount.dll")
+set_property(TARGET PetrolEngine.CSharp.TestMount PROPERTY PETROL_MANAGED_ASSEMBLY
+    "${test_mount_output}/Petrol.TestMount.dll")

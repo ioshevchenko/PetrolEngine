@@ -1,0 +1,8 @@
+{
+  "manifestVersion": 1,
+  "id": "mode_hook_fail",
+  "name": "Mode Selected Hook Failure Test Module",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "petrol_module_descriptor"
+}

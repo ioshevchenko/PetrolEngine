@@ -1,0 +1,19 @@
+# core.autocrlf is false here, so git stores byte-for-byte what is on disk. That means an
+# editor or tool that re-saves a file with CRLF rewrites every line of it in the diff, and
+# `git blame` then attributes the whole file to that commit. It has already happened once
+# (World.cpp, PhysicsWorld.*, CharacterMover.*). These rules pin our own sources to LF in
+# the repository so it cannot happen again, whatever a given editor does locally.
+
+*.c     text eol=lf
+*.h     text eol=lf
+*.cpp   text eol=lf
+*.hpp   text eol=lf
+*.slang text eol=lf
+
+CMakeLists.txt text eol=lf
+*.cmake        text eol=lf
+
+# Upstream assets of the original game. They are never edited (see CLAUDE.md), so they must
+# never be normalized either — a renormalization would rewrite files we do not own.
+assets/** -text
+bin/**    -text

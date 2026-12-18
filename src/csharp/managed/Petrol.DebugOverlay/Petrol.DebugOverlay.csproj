@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PetrolTargetFramework Condition="'$(PetrolTargetFramework)' == ''">net8.0</PetrolTargetFramework>
+    <TargetFramework>$(PetrolTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Petrol.Api" HintPath="$(PetrolApiPath)" Private="false" />
+    <EmbeddedResource Include="DebugOverlay.rml" />
+    <EmbeddedResource Include="DebugOverlay.rcss" />
+  </ItemGroup>
+</Project>

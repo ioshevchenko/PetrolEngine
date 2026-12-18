@@ -1,0 +1,8 @@
+{
+  "manifestVersion": 1,
+  "id": "wrong_build_id",
+  "name": "Wrong BUILD_ID Test Module",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "petrol_module_descriptor"
+}

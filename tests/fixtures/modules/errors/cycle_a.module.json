@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "id": "cycle_a",
+  "name": "Cycle A Test Module",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "petrol_module_descriptor",
+  "depends": [
+    {"id": "cycle_b"}
+  ]
+}

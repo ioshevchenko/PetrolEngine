@@ -1,0 +1,18 @@
+[submodule "third_party/SDL3"]
+	path = third_party/SDL3
+	url = https://github.com/libsdl-org/SDL.git
+[submodule "third_party/Jolt"]
+	path = third_party/Jolt
+	url = https://github.com/jrouwe/JoltPhysics.git
+[submodule "third_party/pugixml"]
+	path = third_party/pugixml
+	url = https://github.com/zeux/pugixml.git
+[submodule "third_party/curl"]
+	path = third_party/curl
+	url = https://github.com/curl/curl.git
+[submodule "third_party/DiligentCore"]
+	path = third_party/DiligentCore
+	url = https://github.com/DiligentGraphics/DiligentCore.git
+[submodule "third_party/zlib"]
+	path = third_party/zlib
+	url = https://github.com/madler/zlib.git

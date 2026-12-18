@@ -1,0 +1,8 @@
+{
+  "manifestVersion": 1,
+  "id": "legacy_api",
+  "name": "Legacy API Test Module",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "entry": "petrol_module_descriptor"
+}

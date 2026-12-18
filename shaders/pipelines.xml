@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shader_system>
+    <sampler_presets>
+        <sampler name="linear_clamp" min_filter="linear" mag_filter="linear" mip_filter="linear" address_u="clamp" address_v="clamp"/>
+        <sampler name="linear_wrap" min_filter="linear" mag_filter="linear" mip_filter="linear" address_u="wrap" address_v="wrap"/>
+        <sampler name="aniso_wrap" min_filter="anisotropic" mag_filter="anisotropic" mip_filter="anisotropic" address_u="wrap" address_v="wrap" max_anisotropy="8"/>
+        <sampler name="point_clamp" min_filter="point" mag_filter="point" mip_filter="point" address_u="clamp" address_v="clamp"/>
+    </sampler_presets>
+
+    <render_state_presets>
+        <states name="opaque" depth_enable="true" depth_write="true" depth_func="less_equal" cull_mode="none"/>
+        <states name="opaque_no_cull" depth_enable="true" depth_write="true" depth_func="less_equal" cull_mode="none"/>
+        <states name="transparent" depth_enable="true" depth_write="false" depth_func="less_equal" cull_mode="back" blend_enable="true" src_blend="src_alpha" dst_blend="inv_src_alpha"/>
+        <!-- Alpha-weighted additive blend: SRCALPHA, ONE (not one/one). -->
+        <states name="additive" depth_enable="true" depth_write="false" depth_func="less_equal" cull_mode="back" blend_enable="true" src_blend="src_alpha" dst_blend="one"/>
+        <states name="additive_no_cull" depth_enable="true" depth_write="false" depth_func="less_equal" cull_mode="none" blend_enable="true" src_blend="one" dst_blend="one"/>
+        <states name="gui" depth_enable="false" depth_write="false" cull_mode="none" blend_enable="true" src_blend="src_alpha" dst_blend="inv_src_alpha"/>
+        <!-- GUI blend_mode="add" (SRCALPHA, ONE). -->
+        <states name="gui_add" depth_enable="false" depth_write="false" cull_mode="none" blend_enable="true" src_blend="src_alpha" dst_blend="one"/>
+        <!-- GUI blend_mode="mul" (multiply): src=DEST_COLOR, dst=ZERO
+             -> out = src*dst. -->
+        <states name="gui_mul" depth_enable="false" depth_write="false" cull_mode="none" blend_enable="true" src_blend="dest_color" dst_blend="zero"/>
+        <states name="gui_opaque" depth_enable="false" depth_write="false" cull_mode="none"/>
+        <!-- World-space (object-linked) workspaces: a drill's timer screen lives in the scene and
+             must be occluded by it. Same blending as "gui", but depth-tested. Depth write stays
+             off — the panel is a transparent overlay on a surface, not an occluder. -->
+        <states name="gui_depth" depth_enable="true" depth_write="false" cull_mode="none" blend_enable="true" src_blend="src_alpha" dst_blend="inv_src_alpha"/>
+        <states name="transparent_no_cull" depth_enable="true" depth_write="false" depth_func="less_equal" cull_mode="none" blend_enable="true" src_blend="src_alpha" dst_blend="inv_src_alpha"/>
+        <states name="shadow" depth_enable="true" depth_write="true" depth_func="less_equal" cull_mode="back" color_write="false" depth_bias="4" slope_bias="1.5"/>
+    </render_state_presets>
+
+    <pipelines>
+        <!-- kind="gui_quad": procedural 4-vertex quad, shares the GUI "Constants" buffer
+             (cbuffer="shared"). kind="vb": needs a vertex buffer. drawBitmap only routes a
+             render_template to a pipeline when it is gui_quad. -->
+        <pipeline name="rect" kind="gui_quad" cbuffer="shared" module="engine/rect" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip"/>
+
+        <pipeline name="bitmap" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_clamp"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+
+        <!-- Depth-tested twins of the GUI pipelines, used only while drawing object-linked
+             workspaces. The renderer appends "_depth" to the pipeline name in that mode and falls
+             back to the original when no twin exists, so anything not listed here keeps its
+             current behaviour. -->
+        <pipeline name="rect_depth" kind="gui_quad" cbuffer="shared" module="engine/rect" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui_depth" topology="triangle_strip"/>
+
+        <pipeline name="bitmap_depth" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui_depth" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_clamp"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+
+        <pipeline name="bitmap_wrap_depth" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui_depth" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_wrap"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+
+        <pipeline name="bitmap_wrap" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_wrap"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+
+        <!-- blend_mode variants of the bitmap shader (same module, different blend state). -->
+        <pipeline name="bitmap_add" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui_add" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_clamp"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+        <pipeline name="bitmap_mul" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui_mul" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_clamp"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+        <pipeline name="bitmap_wrap_add" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui_add" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_wrap"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+        <pipeline name="bitmap_wrap_mul" kind="gui_quad" cbuffer="shared" module="engine/bitmap" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui_mul" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_wrap"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+
+        <pipeline name="bitmap_radial" kind="gui_quad" cbuffer="shared" template="VertexColorTexturedRadial" module="engine/bitmap_radial" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_clamp"/>
+            <variable resource="g_Texture" type="dynamic"/>
+        </pipeline>
+
+        <pipeline name="blur" kind="gui_quad" cbuffer="shared" module="engine/blur" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="gui" topology="triangle_strip">
+            <sampler resource="g_Texture" preset="linear_clamp"/>
+            <variable resource="g_Texture" type="dynamic"/>
+            <sampler resource="diffuse_texture" preset="linear_clamp"/>
+            <variable resource="diffuse_texture" type="dynamic"/>
+        </pipeline>
+
+        <pipeline name="mesh" kind="vb" cbuffer="mesh" module="engine/mesh" vs_entry="vertexMain" ps_entry="fragmentMain" render_states="opaque_no_cull" topology="triangle_list">
+            <input index="0" components="3" type="float32"/>
+            <input index="1" components="3" type="float32"/>
+            <input index="2" components="2" type="float32"/>
+            <!-- bone index (1x u32) + bone weights (4x f32): unused by mesh.slang but REQUIRED so
+                 the stride matches the 52-byte Vertex that Mesh.cpp always emits (skinned & rigid
+                 alike). This builtin is the fallback PSO for material templates missing from the
+                 templateDB (e.g. solid_mask masks); a 32-byte stride here misreads every vertex
+                 past position and explodes the mesh. 12+12+8+4+16 = 52. -->
+            <input index="3" components="1" type="float32"/>
+            <input index="4" components="4" type="float32"/>
+        </pipeline>
+        <pipeline name="text" kind="vb" cbuffer="ortho" template="Text" module="engine/text"
+                  vs_entry="vertexMain" ps_entry="fragmentMain"
+                  render_states="gui" topology="triangle_list">
+            <sampler resource="diffuse_texture" preset="linear_wrap"/>
+            <variable resource="diffuse_texture" type="dynamic"/>
+            <input index="0" components="4" type="float32"/>
+            <input index="1" components="4" type="float32"/>
+            <input index="2" components="2" type="float32"/>
+        </pipeline>
+        <pipeline name="text_depth" kind="vb" cbuffer="ortho" template="Text" module="engine/text"
+                  vs_entry="vertexMain" ps_entry="fragmentMain"
+                  render_states="gui_depth" topology="triangle_list">
+            <sampler resource="diffuse_texture" preset="linear_wrap"/>
+            <variable resource="diffuse_texture" type="dynamic"/>
+            <input index="0" components="4" type="float32"/>
+            <input index="1" components="4" type="float32"/>
+            <input index="2" components="2" type="float32"/>
+        </pipeline>
+        <!-- cbuffer="" : the flat-template path (getOrCreateMaterialPSO) gives this its own
+             per-instance CB + SRB, so the renderer must not bind a shared one here. -->
+        <pipeline name="vertex_color_textured" kind="vb" template="VertexColorTextured" module="engine/text"
+                  vs_entry="vertexMain" ps_entry="fragmentMain"
+                  render_states="transparent_no_cull" topology="triangle_list">
+            <sampler resource="diffuse_texture" preset="linear_wrap"/>
+            <variable resource="diffuse_texture" type="dynamic"/>
+            <input index="0" components="4" type="float32"/>
+            <input index="1" components="4" type="float32"/>
+            <input index="2" components="2" type="float32"/>
+        </pipeline>
+    </pipelines>
+
+    <categories>
+        <category name="generic" module="generic">
+            <technique name="default" render_states="opaque"/>
+            <technique name="shadow_caster" render_states="shadow"/>
+            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
+            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
+            <sampler variable="gsma_texture" preset="aniso_wrap"/>
+            <sampler variable="opacity_texture" preset="aniso_wrap"/>
+            <sampler variable="emissive_texture" preset="aniso_wrap"/>
+            <flag_override flag="TRANSPARENT" render_states="transparent"/>
+            <flag_override flag="DOUBLE_SIDED" cull_mode="none"/>
+        </category>
+
+        <category name="generic_customizable" module="generic_customizable">
+            <technique name="default" render_states="opaque"/>
+            <technique name="shadow_caster" render_states="shadow"/>
+            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
+            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
+        </category>
+
+        <category name="decal" module="decal">
+            <technique name="default" render_states="transparent"/>
+            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
+            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
+            <sampler variable="opacity_texture" preset="aniso_wrap"/>
+        </category>
+
+        <category name="effect" module="effect">
+            <technique name="default" render_states="transparent"/>
+            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
+            <flag_override flag="BLEND_ADD" render_states="additive"/>
+            <flag_override flag="BLEND_MUL" render_states="additive"/>
+            <flag_override flag="DOUBLE_SIDED" render_states="additive_no_cull"/>
+        </category>
+
+        <category name="opacity" module="opacity">
+            <technique name="default" render_states="transparent"/>
+            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
+            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
+            <sampler variable="opacity_texture" preset="aniso_wrap"/>
+        </category>
+
+        <category name="gui" module="gui">
+            <technique name="default" render_states="gui"/>
+            <sampler variable="diffuse_texture" preset="linear_clamp"/>
+        </category>
+
+        <category name="landscape" module="landscape">
+            <technique name="default" render_states="opaque"/>
+            <technique name="shadow_caster" render_states="shadow"/>
+            <sampler variable="diffuse_texture" preset="aniso_wrap"/>
+            <sampler variable="bump_normal_texture" preset="aniso_wrap"/>
+        </category>
+    </categories>
+</shader_system>

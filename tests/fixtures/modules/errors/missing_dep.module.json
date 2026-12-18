@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "id": "missing_dep",
+  "name": "Missing Dependency Test Module",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "petrol_module_descriptor",
+  "depends": [
+    {"id": "not_present"}
+  ]
+}

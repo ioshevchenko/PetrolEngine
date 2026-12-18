@@ -1,0 +1,8 @@
+{
+  "manifestVersion": 1,
+  "id": "alpha",
+  "name": "Alpha Test Module Missing Entry",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "missing_symbol"
+}

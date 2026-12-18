@@ -1,0 +1,11 @@
+{
+  "manifestVersion": 1,
+  "id": "beta",
+  "name": "Beta Test Module",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "petrol_module_descriptor",
+  "depends": [
+    {"id": "alpha", "version": "^1.0.0"}
+  ]
+}

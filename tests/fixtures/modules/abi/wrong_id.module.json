@@ -1,0 +1,8 @@
+{
+  "manifestVersion": 1,
+  "id": "wrong_id",
+  "name": "Wrong ABI Identity Test Module",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entry": "petrol_module_descriptor"
+}
