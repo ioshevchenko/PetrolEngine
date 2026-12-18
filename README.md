@@ -38,8 +38,8 @@ The engine dependencies are tracked as submodules:
 Clone with submodules:
 
 ```bash
-git clone --recursive https://github.com/<owner>/petrolengine-public.git
-cd petrolengine-public
+git clone --recursive https://github.com/ioshevchenko/PetrolEngine.git
+cd PetrolEngine
 ```
 
 Configure and build:
