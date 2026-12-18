@@ -413,7 +413,7 @@ std::vector<ModuleError> ModuleHost::discover() {
 
     for (const auto& id : m_registry.ids()) {
         const auto* manifest = m_registry.find(id);
-        if (!manifest) continue;
+        if (!manifest || manifest->entry.empty()) continue;
         const auto library = resolveLibraryFor(*manifest);
         if (!library.empty()) m_libraryForModule.emplace(id, library);
     }
@@ -423,6 +423,7 @@ std::vector<ModuleError> ModuleHost::discover() {
 }
 
 std::filesystem::path ModuleHost::resolveLibraryFor(const ModuleManifest& manifest) const {
+    if (manifest.entry.empty()) return {};
     const auto parent = manifest.sourcePath.parent_path();
     const auto names = candidateLibraryNames(manifest);
 
@@ -466,6 +467,17 @@ std::filesystem::path ModuleHost::resolveLibraryFor(const ModuleManifest& manife
 
 bool ModuleHost::loadOne(const ModuleManifest& manifest, std::unique_ptr<LoadedModule>* out,
                          ModuleError* error) {
+    if (manifest.entry.empty()) {
+        // Managed/content module: no native shared library to open or BUILD_ID to check.
+        // Platform/API/dependency validation has already happened during load ordering.
+        auto loaded = std::make_unique<LoadedModule>();
+        loaded->id = manifest.id;
+        loaded->manifestPath = manifest.sourcePath;
+        loaded->initialized = true;
+        *out = std::move(loaded);
+        return true;
+    }
+
     const auto libraryIt = m_libraryForModule.find(manifest.id);
     if (libraryIt == m_libraryForModule.end()) {
         *error = {manifest.id, manifest.sourcePath,

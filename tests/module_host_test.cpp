@@ -6,6 +6,7 @@
 #include "core/Package/GameMountRegistry.hpp"
 #include "core/Package/MountManager.hpp"
 #include "engine/EngineModule.hpp"
+#include "engine/GameMode.hpp"
 #include "engine/ModuleCpp.hpp"
 #include "engine/ModuleHost.hpp"
 
@@ -268,6 +269,106 @@ TEST_CASE(module_host_recognizes_petrol_manifest_and_single_library_fallback) {
     CHECK(host.unloadModule("alpha", &unloadError));
     CHECK(unloadError.empty());
     expectEvents(fixture, {"init:alpha", "prepare:alpha", "shutdown:alpha"});
+}
+
+TEST_CASE(module_host_loads_managed_content_module_without_entry) {
+    HostTestFixture fixture;
+    const auto contentDir = fixture.modules / "content";
+    std::filesystem::create_directories(contentDir);
+    {
+        std::ofstream manifest(contentDir / "content.module.json", std::ios::binary);
+        manifest << R"({
+  "manifestVersion": 1,
+  "id": "content_only",
+  "name": "Content Only Module",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "optionalDepends": [{"id": "steam"}]
+})";
+    }
+
+    core::ModuleHost host{testOptions()};
+    host.addSearchDirectory(fixture.modules);
+    CHECK(host.discover().empty());
+    CHECK(host.registry().contains("content_only"));
+    if (const auto* manifest = host.registry().find("content_only")) {
+        CHECK(manifest->entry.empty());
+    } else {
+        CHECK(false);
+    }
+    CHECK(host.discoveredLibraries().empty());
+
+    std::vector<core::ModuleError> errors;
+    CHECK(host.loadAll(&errors));
+    CHECK(errors.empty());
+    CHECK_EQ(host.initializedCount(), size_t(1));
+    CHECK(host.isInitialized("content_only"));
+    const auto ids = host.initializedModuleIds();
+    CHECK_EQ(ids.size(), size_t(1));
+    if (ids.size() == 1) CHECK_EQ(ids[0], std::string("content_only"));
+    const auto directories = host.initializedModuleDirectories();
+    CHECK_EQ(directories.size(), size_t(1));
+    if (directories.size() == 1) {
+        CHECK_EQ(std::filesystem::weakly_canonical(directories[0]),
+                 std::filesystem::weakly_canonical(contentDir));
+    }
+    CHECK(host.pump(1.0).empty());
+    expectEvents(fixture, {});
+
+    std::string unloadError;
+    CHECK(host.unloadModule("content_only", &unloadError));
+    CHECK(unloadError.empty());
+    CHECK_EQ(host.initializedCount(), size_t(0));
+    CHECK(host.initializedModuleDirectories().empty());
+    CHECK(host.shutdownAll().empty());
+}
+
+TEST_CASE(module_host_managed_module_exposes_modes_directory) {
+    HostTestFixture fixture;
+    const auto moduleDir = fixture.modules / "content";
+    const auto modesDir = moduleDir / "modes";
+    std::filesystem::create_directories(modesDir);
+    {
+        std::ofstream manifest(moduleDir / "content.module.json", std::ios::binary);
+        manifest << R"({
+  "manifestVersion": 1,
+  "id": "content_modes",
+  "name": "Content With Modes",
+  "version": "1.0.0",
+  "apiVersion": 1
+})";
+    }
+    {
+        std::ofstream modeFile(modesDir / "content_viewer.json", std::ios::binary);
+        modeFile << R"({
+  "id": "content_viewer",
+  "runtime": "csharp",
+  "profile": "content",
+  "mounts": [],
+  "assembly": "Viewer.dll",
+  "assets": "."
+})";
+    }
+
+    core::ModuleHost host{testOptions()};
+    host.addSearchDirectory(fixture.modules);
+    std::vector<core::ModuleError> errors;
+    CHECK(host.loadAll(&errors));
+    CHECK(errors.empty());
+    CHECK(host.isInitialized("content_modes"));
+
+    const auto cwd = fixture.root / "cwd";
+    std::filesystem::create_directories(cwd);
+    const auto modes = core::discoverGameModes(cwd, {}, host.initializedModuleDirectories());
+    CHECK_EQ(modes.size(), size_t(1));
+    if (modes.size() == 1) {
+        CHECK_EQ(modes[0].id, std::string("content_viewer"));
+        CHECK_EQ(modes[0].runtime, std::string("csharp"));
+        CHECK_EQ(modes[0].profile, std::string("content"));
+        CHECK_EQ(std::filesystem::weakly_canonical(modes[0].assembly),
+                 std::filesystem::weakly_canonical(modesDir / "Viewer.dll"));
+    }
+    CHECK(host.shutdownAll().empty());
 }
 
 TEST_CASE(module_host_refuses_unloading_dependency_before_dependent) {

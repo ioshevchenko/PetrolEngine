@@ -546,7 +546,22 @@ ModuleManifest parseModuleManifest(std::string_view json, std::string_view sourc
         if (manifest.name.empty()) throw std::runtime_error("missing required field 'name'");
         if (!hasVersion) throw std::runtime_error("missing required field 'version'");
         if (!hasApiVersion) throw std::runtime_error("missing required field 'apiVersion'");
-        if (manifest.entry.empty()) throw std::runtime_error("missing required field 'entry'");
+        if (!manifest.entry.empty()) {
+            auto isSymbolStart = [](char ch) {
+                return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_';
+            };
+            auto isSymbolChar = [&](char ch) {
+                return isSymbolStart(ch) || isAsciiDigit(ch);
+            };
+            if (!isSymbolStart(manifest.entry.front()))
+                throw std::runtime_error("invalid 'entry' symbol name '" + manifest.entry +
+                                         "' in module '" + manifest.id + "'");
+            for (char ch : manifest.entry) {
+                if (!isSymbolChar(ch))
+                    throw std::runtime_error("invalid 'entry' symbol name '" + manifest.entry +
+                                             "' in module '" + manifest.id + "'");
+            }
+        }
 
         validateStringList(manifest.platforms, manifest.id, "platforms");
         validateDependencyList(manifest.depends, manifest.id, "depends");

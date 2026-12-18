@@ -58,8 +58,22 @@ static std::filesystem::path csharpExecutableBasePath() {
     return {};
 }
 
-static std::filesystem::path findCSharpMountsDirectory(const std::filesystem::path& basePath) {
+static std::vector<std::filesystem::path> findCSharpMountsDirectories(
+        const std::filesystem::path& basePath,
+        const std::vector<std::filesystem::path>& moduleDirectories) {
     namespace fs = std::filesystem;
+    std::vector<fs::path> directories;
+    std::vector<fs::path> seen;
+    const auto addDirectory = [&directories, &seen](const fs::path& directory) {
+        if (directory.empty()) return;
+        std::error_code error;
+        if (!fs::is_directory(directory, error) || error) return;
+        fs::path normalized = fs::weakly_canonical(directory, error);
+        if (error) normalized = directory.lexically_normal();
+        if (std::find(seen.begin(), seen.end(), normalized) != seen.end()) return;
+        seen.push_back(std::move(normalized));
+        directories.push_back(directory);
+    };
     std::vector<fs::path> roots;
     const auto addRoot = [&roots](const fs::path& root) {
         if (root.empty()) return;
@@ -73,13 +87,14 @@ static std::filesystem::path findCSharpMountsDirectory(const std::filesystem::pa
     std::error_code cwdError;
     addRoot(fs::current_path(cwdError));
     for (const auto& root : roots) {
-        for (const auto& relative : {fs::path("mounts"), fs::path("config") / "mounts"}) {
-            const auto candidate = root / relative;
-            std::error_code error;
-            if (fs::is_directory(candidate, error) && !error) return candidate;
-        }
+        addDirectory(root / "mounts");
+        addDirectory(root / "config" / "mounts");
     }
-    return {};
+    // Packaged C# mounts shipped inside an initialized module directory:
+    // modules/<id>/mounts/*.dll.
+    for (const auto& moduleDirectory : moduleDirectories)
+        addDirectory(moduleDirectory / "mounts");
+    return directories;
 }
 
 static void reportCSharpMountsError(const std::filesystem::path& directory, const char* message) {
@@ -152,27 +167,31 @@ private:
     bool m_discoveryFailed = false;
 };
 
-static void registerCSharpGameMounts(core::package::GameMountRegistry& registry) {
+static void registerCSharpGameMounts(
+        core::package::GameMountRegistry& registry,
+        const std::vector<std::filesystem::path>& moduleDirectories) {
     const auto basePath = csharpExecutableBasePath();
-    const auto mountsDirectory = findCSharpMountsDirectory(basePath);
-    if (mountsDirectory.empty()) return;
+    const auto mountsDirectories = findCSharpMountsDirectories(basePath, moduleDirectories);
+    if (mountsDirectories.empty()) return;
     auto runtimeDirectory = basePath;
     if (runtimeDirectory.empty()) {
         std::error_code error;
         runtimeDirectory = std::filesystem::current_path(error);
     }
-    try {
-        auto mounts = csharp::loadCSharpMounts(runtimeDirectory, mountsDirectory);
-        for (auto& mount : mounts) {
-            if (!mount) continue;
-            const std::string id(mount->id());
-            if (!registry.registerMount(std::make_unique<IsolatedCSharpGameMount>(std::move(mount))))
-                std::cerr << "[startup] C# game mount '" << id << "' is already registered; ignored\n";
+    for (const auto& mountsDirectory : mountsDirectories) {
+        try {
+            auto mounts = csharp::loadCSharpMounts(runtimeDirectory, mountsDirectory);
+            for (auto& mount : mounts) {
+                if (!mount) continue;
+                const std::string id(mount->id());
+                if (!registry.registerMount(std::make_unique<IsolatedCSharpGameMount>(std::move(mount))))
+                    std::cerr << "[startup] C# game mount '" << id << "' is already registered; ignored\n";
+            }
+        } catch (const std::exception& error) {
+            reportCSharpMountsError(mountsDirectory, error.what());
+        } catch (...) {
+            reportCSharpMountsError(mountsDirectory, "unknown error");
         }
-    } catch (const std::exception& error) {
-        reportCSharpMountsError(mountsDirectory, error.what());
-    } catch (...) {
-        reportCSharpMountsError(mountsDirectory, "unknown error");
     }
 }
 
@@ -471,7 +490,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
 
 #ifdef PETROL_ENABLE_CSHARP
     engineModules.registerMountProvider([](core::package::GameMountRegistry& registry, uint64_t) {
-        registerCSharpGameMounts(registry);
+        registerCSharpGameMounts(registry,
+            engineModules.dynamicModuleHost().initializedModuleDirectories());
     });
 #endif
 #ifdef PETROL_ENABLE_RMLUI
@@ -624,9 +644,10 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
             else if (!activeMode.assetsDir.empty()) assetsDir = activeMode.assetsDir;
             else assetsDir = std::filesystem::absolute(csharpPath(activeMode.assembly)).parent_path();
             makePackageSource = standalonePackageSource;
-            makeRuntime = [](core::manager::PackageManager&, const std::string& basePath,
-                             core::GameRuntimeHost host) {
-                return std::make_unique<csharp::CSharpRuntime>(std::move(host), basePath);
+            makeRuntime = [assembly = activeMode.assembly](
+                              core::manager::PackageManager&, const std::string& basePath,
+                              core::GameRuntimeHost host) {
+                return std::make_unique<csharp::CSharpRuntime>(std::move(host), basePath, assembly);
             };
 #else
             throw std::runtime_error("Game mode '" + activeMode.id +

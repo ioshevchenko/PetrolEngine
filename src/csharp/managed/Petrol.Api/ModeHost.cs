@@ -14,12 +14,33 @@ internal static class ModeHost
 
         var context = AssemblyLoadContext.GetLoadContext(typeof(GameMode).Assembly)!;
         var directory = Path.GetDirectoryName(assemblyPath)!;
+        // Packaged module layout: modules/<id>/modes/<mode>.dll may depend on shared
+        // assemblies stored once in modules/<id>/mounts/. Search beside the mode first,
+        // then the module's sibling mounts directory.
+        var searchDirectories = new[]
+        {
+            directory,
+            Path.GetFullPath(Path.Combine(directory, "..", "mounts")),
+        };
         using var stream = OpenAssembly(assemblyPath);
         var resolver = new AssemblyDependencyResolver(assemblyPath);
         context.Resolving += (loadContext, name) =>
         {
-            var path = resolver.ResolveAssemblyToPath(name) ?? Path.Combine(directory, name.Name + ".dll");
-            if (!File.Exists(path))
+            var path = resolver.ResolveAssemblyToPath(name);
+            if (path is null || !File.Exists(path))
+            {
+                path = null;
+                foreach (var searchDirectory in searchDirectories)
+                {
+                    var candidate = Path.Combine(searchDirectory, name.Name + ".dll");
+                    if (File.Exists(candidate))
+                    {
+                        path = candidate;
+                        break;
+                    }
+                }
+            }
+            if (path is null)
                 return null;
             using var dependency = OpenAssembly(path);
             return loadContext.LoadFromStream(dependency);

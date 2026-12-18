@@ -74,8 +74,10 @@ struct ModuleDependency {
 };
 
 // Parsed petrol.module.json document.
-// Required fields: manifestVersion, id, name, version, apiVersion, entry.
-// Optional fields: platforms, depends, optionalDepends, provides, capabilities.
+// Required fields: manifestVersion, id, name, version, apiVersion.
+// Optional fields: entry, platforms, depends, optionalDepends, provides, capabilities.
+// A missing or empty `entry` denotes a managed/content-only module without a native
+// C++ shared library (its directory can still ship mounts/, modes/ and other data).
 // Unknown fields are ignored for forward compatibility.
 struct ModuleManifest {
     uint32_t manifestVersion = 0;

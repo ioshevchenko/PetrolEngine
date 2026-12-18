@@ -148,6 +148,7 @@ TEST_CASE(module_manifest_parses_minimal_fields_and_defaults) {
       "entry": "MinimalEntry"
     })");
     CHECK_EQ(manifest.id, std::string("minimal"));
+    CHECK_EQ(manifest.entry, std::string("MinimalEntry"));
     CHECK(manifest.platforms.empty());
     CHECK(manifest.supportsPlatform("windows"));
     CHECK(manifest.supportsPlatform("linux"));
@@ -155,6 +156,31 @@ TEST_CASE(module_manifest_parses_minimal_fields_and_defaults) {
     CHECK(manifest.optionalDepends.empty());
     CHECK(manifest.provides.empty());
     CHECK(manifest.capabilities.empty());
+}
+
+TEST_CASE(module_manifest_allows_missing_or_empty_entry_for_managed_modules) {
+    const auto missing = core::parseModuleManifest(R"({
+      "manifestVersion": 1,
+      "id": "managed.content",
+      "name": "Managed Content",
+      "version": "1.0.0",
+      "apiVersion": 1,
+      "optionalDepends": [{"id": "steam"}]
+    })");
+    CHECK(missing.entry.empty());
+    CHECK_EQ(missing.optionalDepends.size(), size_t(1));
+    if (missing.optionalDepends.size() == 1)
+        CHECK_EQ(missing.optionalDepends[0].id, std::string("steam"));
+
+    const auto empty = core::parseModuleManifest(R"({
+      "manifestVersion": 1,
+      "id": "managed.empty",
+      "name": "Managed Empty Entry",
+      "version": "1.0.0",
+      "apiVersion": 1,
+      "entry": ""
+    })");
+    CHECK(empty.entry.empty());
 }
 
 TEST_CASE(module_manifest_validation_errors) {
@@ -180,7 +206,7 @@ TEST_CASE(module_manifest_validation_errors) {
         core::parseModuleManifest(R"({"manifestVersion":1,"id":"a","name":"A","version":"1.0.0","entry":"e"})");
     }, "apiVersion"));
     CHECK(throwsRuntimeMentioning([] {
-        core::parseModuleManifest(R"({"manifestVersion":1,"id":"a","name":"A","version":"1.0.0","apiVersion":1})");
+        core::parseModuleManifest(R"({"manifestVersion":1,"id":"a","name":"A","version":"1.0.0","apiVersion":1,"entry":"bad symbol"})");
     }, "entry"));
     CHECK(throwsRuntimeMentioning([] {
         core::parseModuleManifest(R"({"manifestVersion":1,"id":"a","name":"A","version":"1.2","apiVersion":1,"entry":"e"})");
