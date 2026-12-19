@@ -1299,12 +1299,17 @@ namespace core {
         // the frame vertically by 4/3 and drops everything toward screen centre. With
         // aspect_ratio = 4/3 and width_mul = 0.75*pixel_aspect (CoreMath.width_mul) the two
         // cancel, so the net frustum aspect = pixel_aspect (undistorted 16:9).
-        (void)aspect; // pixel aspect enters via width_multiplier, not here
+        float widthMultiplier = cam.widthMultiplier();
+        // C# GameMode cameras use the default Camera settings and never receive the old
+        // CoreScriptViewport width_mul update. Derive it from the render-target pixel aspect
+        // when it is still at the default so a 16:9 window is not stretched horizontally.
+        if (aspect > 0.f && std::abs(widthMultiplier - 1.f) < 1e-5f)
+            widthMultiplier = aspect / std::max(cam.aspectRatio(), 1e-6f);
         float fovRad = cam.fov() * Diligent::PI_F / 180.f;
         float t = std::tan(fovRad * 0.5f);
         float nr = cam.nearRange();
         float fr = cam.farRange();
-        float m00 = 1.f / (cam.widthMultiplier() * t);
+        float m00 = 1.f / (widthMultiplier * t);
         float m11 = cam.aspectRatio() / t;
         Diligent::float4x4 proj{
             m00, 0,   0,             0,
