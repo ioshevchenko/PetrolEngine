@@ -13,6 +13,7 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<void> RequestQuitNative;
     private static delegate* unmanaged[Cdecl]<int, void> SetMouseCaptureNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, Vec3, ulong> SpawnNative;
+    private static delegate* unmanaged[Cdecl]<byte*, int, int> LoadSceneNative;
     private static delegate* unmanaged[Cdecl]<ulong, int> IsAliveNative;
     private static delegate* unmanaged[Cdecl]<ulong, void> DestroyNative;
     private static delegate* unmanaged[Cdecl]<ulong*, int, int> GetAllHandlesNative;
@@ -87,7 +88,8 @@ internal static unsafe class Native
         GetStateNameNative != null &&
         SetCameraTransformNative != null && SetCameraFovNative != null && GetCameraPositionNative != null &&
         GetMouseDeltaNative != null &&
-        SpawnNative != null && GetPositionNative != null && SetPositionNative != null &&
+        SpawnNative != null && LoadSceneNative != null &&
+        GetPositionNative != null && SetPositionNative != null &&
         GetMeshCountNative != null && SetNodeVisibleNative != null && PlayStateNative != null &&
         IsKeyDownNative != null && IsKeyPressedNative != null &&
         GetMountCountNative != null && GetMountInfoNative != null &&
@@ -115,6 +117,13 @@ internal static unsafe class Native
         var utf8 = Encoding.UTF8.GetBytes(path);
         fixed (byte* bytes = utf8)
             return SpawnNative(bytes, utf8.Length, pos);
+    }
+
+    internal static bool LoadScene(string path)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(path);
+        fixed (byte* bytes = utf8)
+            return LoadSceneNative(bytes, utf8.Length) != 0;
     }
 
     internal static bool IsAlive(ulong handle) => IsAliveNative(handle) != 0;

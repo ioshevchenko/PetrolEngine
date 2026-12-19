@@ -220,6 +220,16 @@ namespace csharp {
                     return state.expose(unit->shared_from_this());
                 });
             });
+            add("LoadSceneNative", [](const char* bytes, int32_t size) {
+                return nativeCall([&](State&) -> int32_t {
+                    auto* world = core::Scene::instance();
+                    const auto path = std::string(text(bytes, size));
+                    if (!world || path.empty()) return 0;
+                    const auto before = world->unitManager()->getUnits().size();
+                    world->load(path, true);
+                    return world->unitManager()->getUnits().size() > before ? 1 : 0;
+                });
+            });
             add("IsAliveNative", [](uint64_t handle) {
                 return nativeCall([&](State& state) -> int32_t { return bool(state.resolve(handle)); });
             });

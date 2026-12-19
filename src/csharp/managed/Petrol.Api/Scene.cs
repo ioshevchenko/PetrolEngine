@@ -14,6 +14,14 @@ public static class Scene
         return handle == 0 ? null : Wrap(handle);
     }
 
+    // Applies every entity in a scene asset (for example a BSP map's worldspawn and props).
+    public static bool Load(string assetPath)
+    {
+        if (s_clearing)
+            throw new InvalidOperationException("The scene is being cleared.");
+        return Native.LoadScene(assetPath);
+    }
+
     public static IReadOnlyList<GameObject> FindAll() =>
         s_clearing ? Array.Empty<GameObject>() : Array.ConvertAll(Native.GetAllHandles(), Wrap);
 
