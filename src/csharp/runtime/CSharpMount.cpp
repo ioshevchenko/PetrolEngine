@@ -58,6 +58,7 @@ namespace csharp {
         constexpr char RenderAtomsTag[4] = {'R', 'A', 'T', '1'};
         constexpr char ColliderGeometryTag[4] = {'C', 'G', 'E', '1'};
         constexpr char MaterialExtensionTag[4] = {'M', 'A', 'T', '2'};
+        constexpr char EntityExtensionTag[4] = {'E', 'N', 'X', '1'};
         constexpr uint32_t MaxTextureDimension = 16384;
         constexpr uint32_t MaxMaterialTextures = 256;
         constexpr uint32_t MaxMaterialFlags = 256;
@@ -79,6 +80,8 @@ namespace csharp {
         constexpr uint32_t MaxSceneSkinBones = 8192;
         constexpr uint32_t MaxSceneSkinMappings = 4096;
         constexpr uint32_t MaxSceneSkinMappingBones = 8192;
+        constexpr uint32_t MaxSceneComponents = 4096;
+        constexpr uint32_t MaxSceneComponentProperties = 4096;
 
         template<class T>
         class ScopedPointer {
@@ -1185,6 +1188,64 @@ namespace csharp {
                     entity.objectAnimations.push_back(std::move(animation));
                 }
 
+                // Optional trailing extension: localId/parentLocalId/component descriptors.
+                // Older payloads end after objectAnimations and keep the defaults.
+                if (reader.tryTag(EntityExtensionTag)) {
+                    entity.localId = reader.u32();
+                    entity.parentLocalId = reader.u32();
+                    uint32_t componentCount = 0;
+                    if (!readCount(reader, componentCount, MaxSceneComponents))
+                        return std::nullopt;
+                    entity.components.reserve(componentCount);
+                    for (uint32_t ci = 0; ci < componentCount; ++ci) {
+                        core::SceneComponentDesc component;
+                        component.type = reader.string();
+                        if (!reader.ok()) return std::nullopt;
+                        uint32_t propertyCount = 0;
+                        if (!readCount(reader, propertyCount, MaxSceneComponentProperties))
+                            return std::nullopt;
+                        component.properties.reserve(propertyCount);
+                        for (uint32_t pi = 0; pi < propertyCount; ++pi) {
+                            core::SceneProperty property;
+                            property.name = reader.string();
+                            if (!reader.ok()) return std::nullopt;
+                            const uint8_t kind = reader.u8();
+                            if (!reader.ok()) return std::nullopt;
+                            switch (kind) {
+                            case 0:
+                                property.value = reader.boolean();
+                                break;
+                            case 1:
+                                property.value = static_cast<int64_t>(reader.u64());
+                                break;
+                            case 2:
+                                property.value = reader.f32();
+                                if (!reader.ok() || !std::isfinite(std::get<float>(property.value))) {
+                                    reader.fail();
+                                    return std::nullopt;
+                                }
+                                break;
+                            case 3:
+                                property.value = reader.string();
+                                break;
+                            case 4:
+                                property.value = readVec3(reader);
+                                break;
+                            case 5:
+                                property.value = core::SceneEntityRef{reader.u32()};
+                                break;
+                            default:
+                                reader.fail();
+                                return std::nullopt;
+                            }
+                            if (!reader.ok()) return std::nullopt;
+                            component.properties.push_back(std::move(property));
+                        }
+                        entity.components.push_back(std::move(component));
+                    }
+                    if (!reader.ok()) return std::nullopt;
+                }
+
                 asset.entities.push_back(std::move(entity));
             }
             return asset;
@@ -1398,8 +1459,9 @@ namespace csharp {
     namespace detail {
         struct MountSession {
             struct Context {
-                Context(Coral::HostInstance& host, const std::string& name)
-                    : host(host), context(host.CreateAssemblyLoadContext(name)) {}
+                Context(Coral::HostInstance& host, const std::string& name,
+                        std::string_view dllPath)
+                    : host(host), name(name), context(host.CreateAssemblyLoadContext(name, dllPath)) {}
 
                 ~Context() {
                     if (context.GetContextId() == -1) return;
@@ -1408,26 +1470,37 @@ namespace csharp {
                 }
 
                 Coral::HostInstance& host;
+                std::string name;
                 Coral::AssemblyLoadContext context;
             };
 
             std::shared_ptr<CoralRuntime> runtime;
+            std::shared_ptr<SharedPetrolApi> sharedApi;
             std::filesystem::path runtimeDirectory;
             std::unique_ptr<Context> context;
             Coral::Type* mountHost = nullptr;
             int32_t mountCount = 0;
+            int32_t sessionId = 0;
             // Serializes managed calls that read or mutate loader delegates on this session
             // (background asset reads can race with Unmount releasing them).
             std::recursive_mutex callMutex;
 
+            void selectSession() {
+                if (mountHost && sessionId > 0)
+                    mountHost->InvokeStaticMethod("SelectSession", sessionId);
+            }
+
             int32_t invokeInt(const char* method, int32_t value) {
                 std::lock_guard lock(callMutex);
-                return mountHost ? mountHost->InvokeStaticMethod<int32_t>(method, value) : 0;
+                if (!mountHost) return 0;
+                selectSession();
+                return mountHost->InvokeStaticMethod<int32_t>(method, value);
             }
 
             std::string invokeString(const char* method, int32_t value) {
                 std::lock_guard lock(callMutex);
                 if (!mountHost) return {};
+                selectSession();
                 Coral::String result = mountHost->InvokeStaticMethod<Coral::String>(method, value);
                 std::string text;
                 if (result.Data()) text = static_cast<std::string>(result);
@@ -1504,15 +1577,13 @@ namespace csharp {
             auto session = std::make_shared<detail::MountSession>();
             session->runtimeDirectory = fs::absolute(runtimeDirectory).lexically_normal();
             session->runtime = acquireCoralRuntime(session->runtimeDirectory);
+            session->sharedApi = acquireSharedPetrolApi(session->runtimeDirectory);
+            const auto contextName = nextMountContextName();
             session->context = std::make_unique<detail::MountSession::Context>(
-                session->runtime->host, nextMountContextName());
+                session->runtime->host, contextName, utf8Path(session->runtimeDirectory));
             if (session->context->context.GetContextId() == -1)
                 throw std::runtime_error("Could not create a C# mount load context");
-            const auto apiPath = validateManagedAssemblyPath(
-                session->runtimeDirectory / "Petrol.Api.dll", session->runtimeDirectory);
-            auto& api = session->context->context.LoadAssembly(utf8Path(apiPath));
-            if (api.GetLoadStatus() != Coral::AssemblyLoadStatus::Success)
-                throw std::runtime_error("Could not load Petrol.Api.dll for C# mounts");
+            auto& api = *session->sharedApi->assembly;
             bindMountNatives(api);
             for (const auto& plugin : plugins) {
                 std::filesystem::path validatedPlugin;
@@ -1526,9 +1597,15 @@ namespace csharp {
                 if (assembly.GetLoadStatus() != Coral::AssemblyLoadStatus::Success)
                     std::cerr << "[C#] Could not load mount plugin " << utf8Path(validatedPlugin) << '\n';
             }
-            session->mountHost = &api.GetLocalType("Petrol.MountHost");
+            session->mountHost = session->sharedApi->mountHostType;
             if (!session->mountHost || !*session->mountHost)
                 throw std::runtime_error("Petrol.Api.dll is missing its mount host");
+            Coral::ScopedString name = Coral::String::New(contextName);
+            session->sessionId = session->mountHost->InvokeStaticMethod<int32_t>(
+                "OpenSession", static_cast<Coral::String>(name));
+            if (session->sessionId <= 0)
+                throw std::runtime_error("Could not open a C# mount session");
+            session->selectSession();
             session->mountCount = session->mountHost->InvokeStaticMethod<int32_t>("Discover");
             if (session->mountCount < 0) session->mountCount = 0;
             return session;

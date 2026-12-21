@@ -56,6 +56,7 @@ namespace core {
                   const std::string& platformLanguage = {}, ConfigureGameMounts configureGameMounts = nullptr,
                   const std::vector<std::filesystem::path>& moduleShaderDirs = {});
         void update(float dt);
+        void fixedUpdate(float fixedDt);
         void addOverlay(std::unique_ptr<IRuntimeOverlay> overlay);
         void shutdown();
 

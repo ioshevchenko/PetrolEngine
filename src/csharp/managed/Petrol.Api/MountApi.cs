@@ -108,6 +108,16 @@ public sealed class MountContext
         TrackBuiltLoader(loaderId);
     }
 
+    // Registers an explicit component factory used by Scene.Instantiate for this mount's
+    // scene descriptors. Registrations are removed automatically on Unmount().
+    public void RegisterComponent<T>(string typeId,
+        Action<T, ComponentPropertyReader>? configure = null) where T : Component, new()
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(typeId);
+        var registration = ComponentRegistry.Register(typeId, configure);
+        MountHost.TrackMountComponent(_mountIndex, registration.Token);
+    }
+
     public static string ExtensionFor(ResourceType type) => type switch
     {
         ResourceType.Model => "model",

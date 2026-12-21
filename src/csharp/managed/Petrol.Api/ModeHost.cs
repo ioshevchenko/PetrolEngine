@@ -2,18 +2,22 @@ using System.Runtime.Loader;
 
 namespace Petrol;
 
-// Each collectible Coral context gets its own copy of this bridge and the mode instance.
-internal static class ModeHost
+// Per-host bridge for one C# GameMode. Instantiated once per CSharpHost context so
+// mode reloads and concurrent overlays never share a single mode slot.
+public sealed class ModeHost
 {
-    private static GameMode? s_mode;
+    private GameMode? _mode;
 
     // Every C# GameMode is unconditionally sandboxed (no mode-declared trust bypass).
-    public static int Initialize(string assemblyPath)
+    public int Initialize(string assemblyPath, string contextName)
     {
         if (!Native.IsBound)
             throw new InvalidOperationException("Petrol native calls were not registered.");
 
-        var context = AssemblyLoadContext.GetLoadContext(typeof(GameMode).Assembly)!;
+        var context = !string.IsNullOrEmpty(contextName)
+            ? AssemblyLoadContext.All.FirstOrDefault(candidate => candidate.Name == contextName)
+              ?? throw new InvalidOperationException("The mode assembly load context was not found.")
+            : AssemblyLoadContext.GetLoadContext(typeof(GameMode).Assembly)!;
         var directory = Path.GetDirectoryName(assemblyPath)!;
         // Packaged module layout: modules/<id>/modes/<mode>.dll may depend on shared
         // assemblies stored once in modules/<id>/mounts/. Search beside the mode first,
@@ -60,7 +64,7 @@ internal static class ModeHost
             type.IsSubclassOf(typeof(GameMode))).ToArray();
         if (modes.Length != 1 || modes[0].GetConstructor(Type.EmptyTypes) is null)
             throw new InvalidOperationException("The assembly must contain one concrete GameMode with a public parameterless constructor.");
-        s_mode = (GameMode)Activator.CreateInstance(modes[0])!;
+        _mode = (GameMode)Activator.CreateInstance(modes[0])!;
         return 1;
     }
 
@@ -83,40 +87,31 @@ internal static class ModeHost
         }
     }
 
-    public static void OnStart() => s_mode!.OnStart();
-    public static void OnFixedUpdate(float dt)
-    {
-        s_mode!.OnFixedUpdate(dt);
-        Scene.Tick(static (component, step) => component.OnFixedUpdate(step), dt);
-    }
+    public void OnStart() => _mode?.OnStart();
+    // Managed scene components/timers are ticked by the native Engine through
+    // core::managedSceneRuntime() (EngineFixedUpdate/EngineUpdate/EngineLateUpdate),
+    // not by ModeHost, so they also run over non-C# C++ runtimes.
+    public void OnFixedUpdate(float dt) => _mode?.OnFixedUpdate(dt);
 
-    public static void OnUpdate(float dt)
-    {
-        s_mode!.OnUpdate(dt);
-        Scene.Tick(static (component, step) => component.OnUpdate(step), dt);
-    }
+    public void OnUpdate(float dt) => _mode?.OnUpdate(dt);
 
-    public static void OnLateUpdate(float dt)
-    {
-        s_mode!.OnLateUpdate(dt);
-        Scene.Tick(static (component, step) => component.OnLateUpdate(step), dt);
-    }
+    public void OnLateUpdate(float dt) => _mode?.OnLateUpdate(dt);
 
-    public static void OnSessionReset()
+    public void OnSessionReset()
     {
         UI.Reset();
         Scene.Clear();
-        s_mode!.OnSessionReset();
+        _mode?.OnSessionReset();
     }
 
-    public static void OnShutdown()
+    public void OnShutdown()
     {
-        try { s_mode!.OnShutdown(); }
+        try { _mode?.OnShutdown(); }
         finally
         {
             UI.Reset();
             Scene.Clear();
-            s_mode = null;
+            _mode = null;
         }
     }
 }

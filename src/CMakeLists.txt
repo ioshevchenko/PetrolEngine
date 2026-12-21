@@ -6,6 +6,8 @@ add_executable(${PROJECT_NAME} main.cpp)
 add_library(${PROJECT_NAME}.Engine SHARED
         engine/Engine.hpp
         engine/Engine.cpp
+        engine/ManagedSceneRuntime.hpp
+        engine/ManagedSceneRuntime.cpp
         engine/GameMode.hpp
         engine/GameMode.cpp
         engine/ModuleManifest.hpp

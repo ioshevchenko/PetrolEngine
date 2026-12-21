@@ -1213,10 +1213,89 @@ public sealed class SceneColliderBuilder
     }
 }
 
+public readonly record struct EntityRef(uint LocalId);
+
+// Typed component property builder. Property values use the same variant order as the
+// native core::ScenePropertyValue descriptor.
+public sealed class SceneComponentBuilder
+{
+    internal enum PropertyKind : byte
+    {
+        Bool = 0,
+        Int64 = 1,
+        Float = 2,
+        String = 3,
+        Vec3 = 4,
+        EntityRef = 5,
+    }
+
+    internal readonly record struct PropertyEntry(
+        string Name, PropertyKind Kind, bool BoolValue, long Int64Value, float FloatValue,
+        string StringValue, Vec3 Vec3Value, uint LocalId);
+
+    public string Type { get; set; }
+    internal List<PropertyEntry> Properties { get; } = new();
+
+    public SceneComponentBuilder(string type)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(type);
+        Type = type;
+    }
+
+    public SceneComponentBuilder Set(string name, bool value) =>
+        Add(name, new PropertyEntry(name, PropertyKind.Bool, value, 0, 0f, string.Empty, default, 0));
+
+    public SceneComponentBuilder Set(string name, int value) =>
+        Set(name, (long)value);
+
+    public SceneComponentBuilder Set(string name, long value) =>
+        Add(name, new PropertyEntry(name, PropertyKind.Int64, false, value, 0f, string.Empty, default, 0));
+
+    public SceneComponentBuilder Set(string name, float value) =>
+        Add(name, new PropertyEntry(name, PropertyKind.Float, false, 0, value, string.Empty, default, 0));
+
+    public SceneComponentBuilder Set(string name, string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return Add(name, new PropertyEntry(name, PropertyKind.String, false, 0, 0f, value, default, 0));
+    }
+
+    public SceneComponentBuilder Set(string name, Vec3 value) =>
+        Add(name, new PropertyEntry(name, PropertyKind.Vec3, false, 0, 0f, string.Empty, value, 0));
+
+    public SceneComponentBuilder Set(string name, SceneEntityBuilder value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return Set(name, new EntityRef(value.LocalId));
+    }
+
+    public SceneComponentBuilder Set(string name, EntityRef value) =>
+        Add(name, new PropertyEntry(name, PropertyKind.EntityRef, false, 0, 0f, string.Empty,
+            default, value.LocalId));
+
+    private SceneComponentBuilder Add(string name, PropertyEntry entry)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        for (var i = 0; i < Properties.Count; i++)
+        {
+            if (Properties[i].Name == name)
+            {
+                Properties[i] = entry;
+                return this;
+            }
+        }
+        Properties.Add(entry);
+        return this;
+    }
+}
+
 public sealed class SceneEntityBuilder
 {
     public string Id { get; set; } = string.Empty;
     public string SourcePath { get; set; } = string.Empty;
+    // Unique within the owning SceneBuilder; assigned automatically by AddEntity when 0.
+    public uint LocalId { get; set; }
+    public uint ParentLocalId { get; set; }
     public Vec3 Position { get; set; }
     public Quat Rotation { get; set; } = Quat.Identity;
     public int Slot { get; set; } = -1;
@@ -1238,6 +1317,21 @@ public sealed class SceneEntityBuilder
     public List<SceneGraphicGroupBuilder> GraphicGroups { get; } = new();
     public List<SceneAnimationGroupBuilder> AnimationGroups { get; } = new();
     public List<SceneObjectAnimationBuilder> ObjectAnimations { get; } = new();
+    public List<SceneComponentBuilder> Components { get; } = new();
+
+    public SceneEntityBuilder SetParent(SceneEntityBuilder parent)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        ParentLocalId = parent.LocalId;
+        return this;
+    }
+
+    public SceneComponentBuilder AddComponent(string type)
+    {
+        var component = new SceneComponentBuilder(type);
+        Components.Add(component);
+        return component;
+    }
 
     internal EntityAdvancedSnapshot SnapshotAdvanced()
     {
@@ -1328,6 +1422,8 @@ public sealed class SceneEntityBuilder
 // constraints/skeleton/group/object-animation/skinning descriptors).
 public sealed class SceneBuilder
 {
+    private uint _nextLocalId = 1;
+
     public SceneAssetKind Kind { get; set; } = SceneAssetKind.Scene;
     public string SourcePath { get; set; } = string.Empty;
     public List<MaterialBuilder> Materials { get; } = new();
@@ -1343,7 +1439,7 @@ public sealed class SceneBuilder
 
     public SceneEntityBuilder AddEntity(string id)
     {
-        var entity = new SceneEntityBuilder { Id = id };
+        var entity = new SceneEntityBuilder { Id = id, LocalId = _nextLocalId++ };
         Entities.Add(entity);
         return entity;
     }
@@ -1695,6 +1791,81 @@ public sealed class SceneBuilder
             WriteTrack(writer, animation.Position);
             WriteTrack(writer, animation.Rotation);
         }
+
+        // Optional trailing extension: localId/parentLocalId/component descriptors.
+        // Older payloads without it keep localId = 0 and no components.
+        if (entity.LocalId != 0 || entity.ParentLocalId != 0 || entity.Components.Count != 0)
+        {
+            if (entity.Components.Count > ResourceWire.MaxSceneComponents)
+                throw new InvalidOperationException("Scene entity has too many components.");
+            writer.Write(ResourceWire.EntityExtensionTag);
+            writer.Write(entity.LocalId);
+            writer.Write(entity.ParentLocalId);
+            writer.Write((uint)entity.Components.Count);
+            foreach (var component in entity.Components)
+            {
+                ArgumentNullException.ThrowIfNull(component);
+                ResourceWire.ValidateString(component.Type);
+                if (string.IsNullOrWhiteSpace(component.Type))
+                    throw new InvalidOperationException("Scene component type must not be empty.");
+                if (component.Properties.Count > ResourceWire.MaxSceneComponentProperties)
+                    throw new InvalidOperationException("Scene component has too many properties.");
+                ResourceWire.WriteString(writer, component.Type);
+                writer.Write((uint)component.Properties.Count);
+                foreach (var property in component.Properties)
+                {
+                    ArgumentException.ThrowIfNullOrWhiteSpace(property.Name);
+                    ResourceWire.ValidateString(property.Name);
+                    ResourceWire.WriteString(writer, property.Name);
+                    writer.Write((byte)property.Kind);
+                    switch (property.Kind)
+                    {
+                    case SceneComponentBuilder.PropertyKind.Bool:
+                        writer.Write((byte)(property.BoolValue ? 1 : 0));
+                        break;
+                    case SceneComponentBuilder.PropertyKind.Int64:
+                        writer.Write(property.Int64Value);
+                        break;
+                    case SceneComponentBuilder.PropertyKind.Float:
+                        ResourceWire.RequireFinite(property.FloatValue, property.Name);
+                        writer.Write(property.FloatValue);
+                        break;
+                    case SceneComponentBuilder.PropertyKind.String:
+                        ResourceWire.ValidateString(property.StringValue);
+                        ResourceWire.WriteString(writer, property.StringValue);
+                        break;
+                    case SceneComponentBuilder.PropertyKind.Vec3:
+                        WriteVec3(writer, property.Vec3Value);
+                        break;
+                    case SceneComponentBuilder.PropertyKind.EntityRef:
+                        writer.Write(property.LocalId);
+                        break;
+                    default:
+                        throw new InvalidOperationException("Unknown scene component property kind.");
+                    }
+                }
+            }
+        }
+    }
+
+    private void NormalizeLocalIds()
+    {
+        var used = new HashSet<uint>();
+        foreach (var entity in Entities)
+        {
+            ArgumentNullException.ThrowIfNull(entity);
+            if (entity.LocalId != 0 && !used.Add(entity.LocalId))
+                throw new InvalidOperationException(
+                    $"Scene entity localId {entity.LocalId} is duplicated.");
+        }
+        var next = _nextLocalId;
+        foreach (var entity in Entities)
+        {
+            if (entity.LocalId != 0) continue;
+            while (!used.Add(next)) next++;
+            entity.LocalId = next++;
+        }
+        if (next > _nextLocalId) _nextLocalId = next;
     }
 
     public BuiltResource Build()
@@ -1722,6 +1893,30 @@ public sealed class SceneBuilder
         }
         if (Entities.Count > ResourceWire.MaxSceneEntities)
             throw new InvalidOperationException("Scene has too many entities.");
+        NormalizeLocalIds();
+        foreach (var entity in Entities)
+        {
+            foreach (var component in entity.Components)
+            {
+                ArgumentNullException.ThrowIfNull(component);
+                ResourceWire.ValidateString(component.Type);
+                if (string.IsNullOrWhiteSpace(component.Type))
+                    throw new InvalidOperationException("Scene component type must not be empty.");
+                if (component.Properties.Count > ResourceWire.MaxSceneComponentProperties)
+                    throw new InvalidOperationException("Scene component has too many properties.");
+                foreach (var property in component.Properties)
+                {
+                    ArgumentException.ThrowIfNullOrWhiteSpace(property.Name);
+                    ResourceWire.ValidateString(property.Name);
+                    if (property.Kind == SceneComponentBuilder.PropertyKind.Float)
+                        ResourceWire.RequireFinite(property.FloatValue, property.Name);
+                    else if (property.Kind == SceneComponentBuilder.PropertyKind.Vec3)
+                        ResourceWire.RequireFinite(property.Vec3Value, property.Name);
+                    else if (property.Kind == SceneComponentBuilder.PropertyKind.String)
+                        ResourceWire.ValidateString(property.StringValue);
+                }
+            }
+        }
         var snapshots = new EntityAdvancedSnapshot[Entities.Count];
         for (var i = 0; i < snapshots.Length; i++)
         {
@@ -1927,12 +2122,15 @@ internal static class ResourceWire
     public const int MaxSceneSkinBones = 8192;
     public const int MaxSceneSkinMappings = 4096;
     public const int MaxSceneSkinMappingBones = 8192;
+    public const int MaxSceneComponents = 4096;
+    public const int MaxSceneComponentProperties = 4096;
 
     internal static readonly byte[] Magic = { (byte)'P', (byte)'B', (byte)'R', (byte)'1' };
     internal static readonly byte[] GeometryExtensionTag = { (byte)'G', (byte)'E', (byte)'X', (byte)'1' };
     internal static readonly byte[] GeometryExtensionTag2 = { (byte)'G', (byte)'E', (byte)'X', (byte)'2' };
     internal static readonly byte[] RenderAtomsTag = { (byte)'R', (byte)'A', (byte)'T', (byte)'1' };
     internal static readonly byte[] ColliderGeometryTag = { (byte)'C', (byte)'G', (byte)'E', (byte)'1' };
+    internal static readonly byte[] EntityExtensionTag = { (byte)'E', (byte)'N', (byte)'X', (byte)'1' };
 
     internal static void ValidateRenderAtoms(IReadOnlyList<SceneRenderAtom> atoms, int materialSlots,
                                              ModelBuilder.GeometrySnapshot? geometry)

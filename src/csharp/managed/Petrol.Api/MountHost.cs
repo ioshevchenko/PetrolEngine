@@ -6,27 +6,62 @@ namespace Petrol;
 internal static class MountHost
 {
     private static readonly object s_sync = new();
-    private static readonly List<BaseGameMount> s_mounts = new();
-    private static readonly HashSet<Type> s_knownTypes = new();
     private static readonly Dictionary<int, ResourceLoader> s_loaders = new();
     private static readonly Dictionary<int, BuiltResourceLoader> s_builtLoaders = new();
-    private static readonly Dictionary<int, MountLoaders> s_mountLoaders = new();
+    private static readonly Dictionary<int, SessionState> s_sessions = new();
     private static int s_nextLoaderId;
+    private static int s_nextSessionId;
+    private static int s_activeSessionId;
 
     private sealed class MountLoaders
     {
         public List<int> Loaders { get; } = new();
         public List<int> BuiltLoaders { get; } = new();
+        public List<long> ComponentTokens { get; } = new();
     }
 
-    // Discovers and instantiates concrete BaseGameMount classes in plugin assemblies
-    // already loaded into this Petrol.Api assembly load context.
+    private sealed class SessionState
+    {
+        public string ContextName = string.Empty;
+        public List<BaseGameMount> Mounts { get; } = new();
+        public HashSet<Type> KnownTypes { get; } = new();
+        public Dictionary<int, MountLoaders> MountLoaders { get; } = new();
+    }
+
+    public static int OpenSession(string contextName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(contextName);
+        lock (s_sync)
+        {
+            foreach (var pair in s_sessions)
+            {
+                if (pair.Value.ContextName != contextName) continue;
+                s_activeSessionId = pair.Key;
+                return pair.Key;
+            }
+            var id = ++s_nextSessionId;
+            s_sessions[id] = new SessionState { ContextName = contextName };
+            s_activeSessionId = id;
+            return id;
+        }
+    }
+
+    public static void SelectSession(int sessionId)
+    {
+        lock (s_sync)
+        {
+            if (s_sessions.ContainsKey(sessionId))
+                s_activeSessionId = sessionId;
+        }
+    }
+
     public static int Discover()
     {
         if (!MountNative.IsBound)
             throw new InvalidOperationException("Mount native calls were not registered.");
 
-        var context = AssemblyLoadContext.GetLoadContext(typeof(BaseGameMount).Assembly)
+        var session = CurrentSession();
+        var context = AssemblyLoadContext.All.FirstOrDefault(candidate => candidate.Name == session.ContextName)
             ?? throw new InvalidOperationException("The mount assembly has no load context.");
         foreach (var assembly in context.Assemblies.ToArray())
         {
@@ -34,18 +69,18 @@ internal static class MountHost
             {
                 if (type.IsAbstract || type.ContainsGenericParameters || !type.IsSubclassOf(typeof(BaseGameMount)))
                     continue;
-                if (!s_knownTypes.Add(type))
+                if (!session.KnownTypes.Add(type))
                     continue;
                 if (type.GetConstructor(Type.EmptyTypes) is null)
                     throw new InvalidOperationException(
                         $"Mount type {type.FullName} needs a public parameterless constructor.");
-                s_mounts.Add((BaseGameMount)Activator.CreateInstance(type)!);
+                session.Mounts.Add((BaseGameMount)Activator.CreateInstance(type)!);
             }
         }
-        return s_mounts.Count;
+        return session.Mounts.Count;
     }
 
-    public static int GetMountCount() => s_mounts.Count;
+    public static int GetMountCount() => CurrentSession().Mounts.Count;
 
     public static string GetIdent(int index) => Get(index).Ident;
 
@@ -186,8 +221,11 @@ internal static class MountHost
             lock (s_sync)
             {
                 var count = 0;
-                foreach (var tracked in s_mountLoaders.Values)
-                    count += tracked.Loaders.Count + tracked.BuiltLoaders.Count;
+                foreach (var session in s_sessions.Values)
+                {
+                    foreach (var tracked in session.MountLoaders.Values)
+                        count += tracked.Loaders.Count + tracked.BuiltLoaders.Count;
+                }
                 return count;
             }
         }
@@ -197,10 +235,11 @@ internal static class MountHost
     {
         lock (s_sync)
         {
-            if (!s_mountLoaders.TryGetValue(index, out var tracked))
+            var session = CurrentSessionUnsafe();
+            if (!session.MountLoaders.TryGetValue(index, out var tracked))
             {
                 tracked = new MountLoaders();
-                s_mountLoaders[index] = tracked;
+                session.MountLoaders[index] = tracked;
             }
             if (built)
                 tracked.BuiltLoaders.Add(loaderId);
@@ -209,23 +248,57 @@ internal static class MountHost
         }
     }
 
-    internal static void ReleaseMountLoaders(int index)
+    internal static void TrackMountComponent(int index, long token)
     {
         lock (s_sync)
         {
-            if (!s_mountLoaders.Remove(index, out var tracked))
+            var session = CurrentSessionUnsafe();
+            if (!session.MountLoaders.TryGetValue(index, out var tracked))
+            {
+                tracked = new MountLoaders();
+                session.MountLoaders[index] = tracked;
+            }
+            tracked.ComponentTokens.Add(token);
+        }
+    }
+
+    internal static void ReleaseMountLoaders(int index)
+    {
+        MountLoaders? tracked;
+        lock (s_sync)
+        {
+            var session = CurrentSessionUnsafe();
+            if (!session.MountLoaders.Remove(index, out tracked))
                 return;
             foreach (var id in tracked.Loaders)
                 s_loaders.Remove(id);
             foreach (var id in tracked.BuiltLoaders)
                 s_builtLoaders.Remove(id);
         }
+        foreach (var token in tracked.ComponentTokens)
+            ComponentRegistry.UnregisterToken(token);
+    }
+
+    private static SessionState CurrentSession()
+    {
+        lock (s_sync)
+        {
+            return CurrentSessionUnsafe();
+        }
+    }
+
+    private static SessionState CurrentSessionUnsafe()
+    {
+        if (s_sessions.TryGetValue(s_activeSessionId, out var session))
+            return session;
+        throw new InvalidOperationException("No active C# mount session.");
     }
 
     private static BaseGameMount Get(int index)
     {
-        if (index < 0 || index >= s_mounts.Count)
+        var session = CurrentSession();
+        if (index < 0 || index >= session.Mounts.Count)
             throw new ArgumentOutOfRangeException(nameof(index));
-        return s_mounts[index];
+        return session.Mounts[index];
     }
 }

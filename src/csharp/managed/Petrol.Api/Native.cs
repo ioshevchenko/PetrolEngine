@@ -14,6 +14,22 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<int, void> SetMouseCaptureNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, Vec3, ulong> SpawnNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, int> LoadSceneNative;
+    private static delegate* unmanaged[Cdecl]<byte*, int, ulong> OpenSceneInstanceNative;
+    private static delegate* unmanaged[Cdecl]<ulong, void> ReleaseSceneInstanceNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> GetSceneInstanceObjectCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, ulong> GetSceneInstanceObjectHandleNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, uint> GetSceneInstanceObjectLocalIdNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int> GetSceneInstanceObjectComponentCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, byte*, int, int> GetSceneInstanceComponentTypeNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int> GetSceneInstanceComponentPropertyCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int, byte*, int, int> GetSceneInstancePropertyNameNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int, int> GetSceneInstancePropertyKindNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int, int> GetSceneInstancePropertyBoolNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int, long> GetSceneInstancePropertyInt64Native;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int, float> GetSceneInstancePropertyFloatNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int, byte*, int, int> GetSceneInstancePropertyStringNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int, Vec3> GetSceneInstancePropertyVec3Native;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int, int, uint> GetSceneInstancePropertyEntityNative;
     private static delegate* unmanaged[Cdecl]<ulong, int> IsAliveNative;
     private static delegate* unmanaged[Cdecl]<ulong, void> DestroyNative;
     private static delegate* unmanaged[Cdecl]<ulong*, int, int> GetAllHandlesNative;
@@ -123,6 +139,17 @@ internal static unsafe class Native
         SetCameraTransformNative != null && SetCameraFovNative != null && GetCameraPositionNative != null &&
         GetMouseDeltaNative != null &&
         SpawnNative != null && LoadSceneNative != null &&
+        OpenSceneInstanceNative != null && ReleaseSceneInstanceNative != null &&
+        GetSceneInstanceObjectCountNative != null &&
+        GetSceneInstanceObjectHandleNative != null &&
+        GetSceneInstanceObjectLocalIdNative != null &&
+        GetSceneInstanceObjectComponentCountNative != null &&
+        GetSceneInstanceComponentTypeNative != null &&
+        GetSceneInstanceComponentPropertyCountNative != null &&
+        GetSceneInstancePropertyNameNative != null && GetSceneInstancePropertyKindNative != null &&
+        GetSceneInstancePropertyBoolNative != null && GetSceneInstancePropertyInt64Native != null &&
+        GetSceneInstancePropertyFloatNative != null && GetSceneInstancePropertyStringNative != null &&
+        GetSceneInstancePropertyVec3Native != null && GetSceneInstancePropertyEntityNative != null &&
         GetPositionNative != null && SetPositionNative != null &&
         GetMeshCountNative != null && IsVisibleNative != null && SetVisibleNative != null &&
         GetNodeCountNative != null && GetNodeInfoNative != null &&
@@ -166,6 +193,69 @@ internal static unsafe class Native
         var utf8 = Encoding.UTF8.GetBytes(path);
         fixed (byte* bytes = utf8)
             return LoadSceneNative(bytes, utf8.Length) != 0;
+    }
+
+    internal static ulong OpenSceneInstance(string path)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(path);
+        fixed (byte* bytes = utf8)
+            return OpenSceneInstanceNative(bytes, utf8.Length);
+    }
+
+    internal static void ReleaseSceneInstance(ulong token) => ReleaseSceneInstanceNative(token);
+    internal static int GetSceneInstanceObjectCount(ulong token) =>
+        GetSceneInstanceObjectCountNative(token);
+    internal static ulong GetSceneInstanceObjectHandle(ulong token, int index) =>
+        GetSceneInstanceObjectHandleNative(token, index);
+    internal static uint GetSceneInstanceObjectLocalId(ulong token, int index) =>
+        GetSceneInstanceObjectLocalIdNative(token, index);
+    internal static int GetSceneInstanceObjectComponentCount(ulong token, int index) =>
+        GetSceneInstanceObjectComponentCountNative(token, index);
+    internal static string GetSceneInstanceComponentType(ulong token, int objectIndex, int componentIndex) =>
+        ReadBuffer((outBytes, cap) => GetSceneInstanceComponentTypeNative(
+            token, objectIndex, componentIndex, outBytes, cap));
+    internal static int GetSceneInstanceComponentPropertyCount(ulong token, int objectIndex, int componentIndex) =>
+        GetSceneInstanceComponentPropertyCountNative(token, objectIndex, componentIndex);
+    internal static string GetSceneInstancePropertyName(ulong token, int objectIndex, int componentIndex,
+        int propertyIndex) =>
+        ReadBuffer((outBytes, cap) => GetSceneInstancePropertyNameNative(
+            token, objectIndex, componentIndex, propertyIndex, outBytes, cap));
+    internal static int GetSceneInstancePropertyKind(ulong token, int objectIndex, int componentIndex,
+        int propertyIndex) =>
+        GetSceneInstancePropertyKindNative(token, objectIndex, componentIndex, propertyIndex);
+    internal static bool GetSceneInstancePropertyBool(ulong token, int objectIndex, int componentIndex,
+        int propertyIndex) =>
+        GetSceneInstancePropertyBoolNative(token, objectIndex, componentIndex, propertyIndex) != 0;
+    internal static long GetSceneInstancePropertyInt64(ulong token, int objectIndex, int componentIndex,
+        int propertyIndex) =>
+        GetSceneInstancePropertyInt64Native(token, objectIndex, componentIndex, propertyIndex);
+    internal static float GetSceneInstancePropertyFloat(ulong token, int objectIndex, int componentIndex,
+        int propertyIndex) =>
+        GetSceneInstancePropertyFloatNative(token, objectIndex, componentIndex, propertyIndex);
+    internal static string GetSceneInstancePropertyString(ulong token, int objectIndex, int componentIndex,
+        int propertyIndex) =>
+        ReadBuffer((outBytes, cap) => GetSceneInstancePropertyStringNative(
+            token, objectIndex, componentIndex, propertyIndex, outBytes, cap));
+    internal static Vec3 GetSceneInstancePropertyVec3(ulong token, int objectIndex, int componentIndex,
+        int propertyIndex) =>
+        GetSceneInstancePropertyVec3Native(token, objectIndex, componentIndex, propertyIndex);
+    internal static uint GetSceneInstancePropertyEntity(ulong token, int objectIndex, int componentIndex,
+        int propertyIndex) =>
+        GetSceneInstancePropertyEntityNative(token, objectIndex, componentIndex, propertyIndex);
+
+    private unsafe delegate int BufferReader(byte* output, int capacity);
+
+    private static string ReadBuffer(BufferReader reader)
+    {
+        var size = reader(null, 0);
+        if (size <= 0) return string.Empty;
+        var buffer = new byte[size];
+        fixed (byte* output = buffer)
+        {
+            if (reader(output, buffer.Length) < 0)
+                return string.Empty;
+        }
+        return Encoding.UTF8.GetString(buffer);
     }
 
     internal static bool IsAlive(ulong handle) => IsAliveNative(handle) != 0;

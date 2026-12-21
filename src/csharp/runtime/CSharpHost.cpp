@@ -24,9 +24,12 @@
 #include "core/Math/Hash64.hpp"
 #include "core/Package/GameMountRegistry.hpp"
 #include "core/Package/MountManager.hpp"
+#include "engine/ManagedSceneRuntime.hpp"
 #include "input/KeyboardController.hpp"
 #include "input/InputSystem.hpp"
 #include "world/Scene.hpp"
+#include "world/SceneAsset.hpp"
+#include "world/SceneAssetLoader.hpp"
 
 #ifdef PETROL_ENABLE_RMLUI
 #include "rmlui/RmlUiHost.hpp"
@@ -61,6 +64,39 @@ namespace csharp {
             int32_t calls;
         };
         static_assert(std::is_trivial_v<ProfileSectionInfo>);
+
+        struct NativeSceneObjectRecord {
+            uint32_t localId = 0;
+            uint64_t handle = 0;
+            std::vector<core::SceneComponentDesc> components;
+        };
+
+        struct NativeSceneInstanceRecord {
+            std::vector<NativeSceneObjectRecord> objects;
+        };
+
+        std::unordered_map<uint64_t, NativeSceneInstanceRecord>& nativeSceneInstances() {
+            static auto* instances = new std::unordered_map<uint64_t, NativeSceneInstanceRecord>();
+            return *instances;
+        }
+
+        std::atomic<uint64_t> g_nextSceneInstanceToken{1};
+
+        const core::SceneProperty* findNativeSceneProperty(uint64_t token, int32_t objectIndex,
+                                                           int32_t componentIndex,
+                                                           int32_t propertyIndex) {
+            const auto it = nativeSceneInstances().find(token);
+            if (it == nativeSceneInstances().end() || objectIndex < 0 ||
+                static_cast<size_t>(objectIndex) >= it->second.objects.size()) return nullptr;
+            const auto& components =
+                it->second.objects[static_cast<size_t>(objectIndex)].components;
+            if (componentIndex < 0 || static_cast<size_t>(componentIndex) >= components.size())
+                return nullptr;
+            const auto& properties = components[static_cast<size_t>(componentIndex)].properties;
+            if (propertyIndex < 0 || static_cast<size_t>(propertyIndex) >= properties.size())
+                return nullptr;
+            return &properties[static_cast<size_t>(propertyIndex)];
+        }
 
         template<class T>
         int32_t copyToBuffer(std::span<const T> values, T* output, int32_t capacity) {
@@ -173,10 +209,11 @@ namespace csharp {
         }
 
         // Coral dispatch tables are process-wide. Hosts on the engine thread share
-        // CoreCLR, with an independent, collectible assembly context per mode.
+        // CoreCLR, with an independent, collectible assembly context per mode. Petrol.Api
+        // itself lives in the process-wide shared context so mounts/modes see one API identity.
         struct ModeContext {
             explicit ModeContext(Coral::HostInstance& host)
-                : host(host), context(host.CreateAssemblyLoadContext(nextName())) {}
+                : host(host), name(nextName()), context(host.CreateAssemblyLoadContext(name)) {}
 
             ~ModeContext() {
                 if (context.GetContextId() == -1) return;
@@ -190,8 +227,9 @@ namespace csharp {
             }
 
             Coral::HostInstance& host;
+            std::string name;
             Coral::AssemblyLoadContext context;
-            Coral::Type* bridge = nullptr;
+            Coral::ManagedObject bridge;
         };
     }
 
@@ -202,15 +240,15 @@ namespace csharp {
         template<class Callback>
         static auto nativeCall(Callback callback) noexcept -> std::invoke_result_t<Callback, State&> {
             using Result = std::invoke_result_t<Callback, State&>;
-            // Only a lifecycle callback in this thread can access engine state.
-            if (active) {
-                try {
-                    return callback(*active);
-                } catch (const std::exception& error) {
-                    std::cerr << "[C#] " << error.what() << '\n';
-                } catch (...) {
-                    std::cerr << "[C#] Native call failed\n";
-                }
+            // Engine-driven scene ticks call managed code outside a mode/overlay lifecycle
+            // hook, so fall back to a stateless host state for handle-only operations.
+            static State fallback(std::filesystem::path{});
+            try {
+                return callback(active ? *active : fallback);
+            } catch (const std::exception& error) {
+                std::cerr << "[C#] " << error.what() << '\n';
+            } catch (...) {
+                std::cerr << "[C#] Native call failed\n";
             }
             if constexpr (!std::is_void_v<Result>) return Result{};
         }
@@ -226,12 +264,24 @@ namespace csharp {
             callback();
         }
 
+        struct ExposedUnits {
+            std::unordered_map<uint64_t, std::weak_ptr<GameObject>> units;
+        };
+
+        static ExposedUnits& exposedUnits() {
+            // Immortal storage: handles stay process-wide because Petrol.Api itself is shared
+            // between the mode host and C# mounts.
+            static auto* exposed = new ExposedUnits();
+            return *exposed;
+        }
+
         std::shared_ptr<GameObject> resolve(uint64_t handle) {
-            auto found = units.find(handle);
-            if (found == units.end()) return {};
+            auto& registry = exposedUnits().units;
+            auto found = registry.find(handle);
+            if (found == registry.end()) return {};
             auto unit = found->second.lock();
             if (unit && !unit->isDead()) return unit;
-            units.erase(found);
+            registry.erase(found);
             return {};
         }
 
@@ -244,12 +294,18 @@ namespace csharp {
             // The engine ID identifies the object. A fresh generation after reset
             // or reload prevents stale wrappers from resolving in a later session.
             const auto handle = (uint64_t{generation} << 32) | static_cast<uint32_t>(unit->id());
-            units.try_emplace(handle, unit);
+            exposedUnits().units[handle] = unit;
+            exposedHandles.insert(handle);
             return handle;
         }
 
+        void releaseHandle(uint64_t handle) {
+            exposedUnits().units.erase(handle);
+        }
+
         void resetHandles() {
-            units.clear();
+            for (uint64_t handle : exposedHandles) releaseHandle(handle);
+            exposedHandles.clear();
             generation = nextGeneration();
         }
 
@@ -270,7 +326,7 @@ namespace csharp {
                 api.AddInternalCall("Petrol.Native", name, reinterpret_cast<void*>(+function));
             };
             add("LogNative", [](const char* bytes, int32_t size) {
-                nativeCall([&](State&) { std::cout << "[C#] " << text(bytes, size) << '\n'; });
+                std::cout << "[C#] " << text(bytes, size) << '\n';
             });
             add("RequestReloadNative", [] {
                 nativeCall([](State& state) { state.reloadRequested = true; });
@@ -315,7 +371,8 @@ namespace csharp {
                     if (auto* world = core::Scene::instance()) {
                         if (const auto unit = state.resolve(handle)) world->requestUnitDeletion(unit.get());
                     }
-                    state.units.erase(handle);
+                    state.releaseHandle(handle);
+                    state.exposedHandles.erase(handle);
                 });
             });
             add("GetAllHandlesNative", [](uint64_t* output, int32_t capacity) {
@@ -323,10 +380,11 @@ namespace csharp {
                     const auto* world = core::Scene::instance();
                     if (!world) return 0;
                     if (!output) {
-                        std::erase_if(state.units, [](const auto& entry) {
-                            const auto unit = entry.second.lock();
-                            return !unit || unit->isDead();
-                        });
+                        for (auto it = state.exposedHandles.begin(); it != state.exposedHandles.end();) {
+                            const auto unit = state.resolve(*it);
+                            if (!unit) it = state.exposedHandles.erase(it);
+                            else ++it;
+                        }
                     }
                     int32_t count = 0;
                     for (const auto& unit : world->unitManager()->getUnits()) {
@@ -1095,23 +1153,170 @@ namespace csharp {
                     return std::filesystem::remove(*resolved, ec) && !ec ? 1 : 0;
                 });
             });
+            add("OpenSceneInstanceNative", [](const char* bytes, int32_t size) {
+                return nativeCall([&](State& state) -> uint64_t {
+                    auto* world = core::Scene::instance();
+                    const auto path = std::string(text(bytes, size));
+                    if (!world || path.empty()) return 0;
+                    auto asset = world->resolveSceneAsset(path, false);
+                    if (!asset) return 0;
+                    std::unordered_map<uint32_t, GameObject*> byLocalId;
+                    const auto objects = world->applySceneAsset(
+                        *asset, asset->kind == core::SceneAssetKind::Scene, &byLocalId);
+                    NativeSceneInstanceRecord record;
+                    record.objects.reserve(objects.size());
+                    for (size_t i = 0; i < objects.size(); ++i) {
+                        auto* unit = objects[i];
+                        if (!unit || unit->isDead()) continue;
+                        NativeSceneObjectRecord object;
+                        object.localId = i < asset->entities.size() ? asset->entities[i].localId : 0;
+                        if (i < asset->entities.size()) object.components = asset->entities[i].components;
+                        object.handle = state.expose(unit->shared_from_this());
+                        record.objects.push_back(std::move(object));
+                    }
+                    const uint64_t token = g_nextSceneInstanceToken.fetch_add(1);
+                    nativeSceneInstances().emplace(token, std::move(record));
+                    return token;
+                });
+            });
+            add("ReleaseSceneInstanceNative", [](uint64_t token) {
+                nativeCall([&](State&) { nativeSceneInstances().erase(token); });
+            });
+            add("GetSceneInstanceObjectCountNative", [](uint64_t token) {
+                const auto it = nativeSceneInstances().find(token);
+                return it == nativeSceneInstances().end()
+                    ? 0 : static_cast<int32_t>(it->second.objects.size());
+            });
+            add("GetSceneInstanceObjectHandleNative", [](uint64_t token, int32_t index) -> uint64_t {
+                const auto it = nativeSceneInstances().find(token);
+                if (it == nativeSceneInstances().end() || index < 0 ||
+                    static_cast<size_t>(index) >= it->second.objects.size()) return 0;
+                return it->second.objects[static_cast<size_t>(index)].handle;
+            });
+            add("GetSceneInstanceObjectLocalIdNative", [](uint64_t token, int32_t index) -> uint32_t {
+                const auto it = nativeSceneInstances().find(token);
+                if (it == nativeSceneInstances().end() || index < 0 ||
+                    static_cast<size_t>(index) >= it->second.objects.size()) return 0;
+                return it->second.objects[static_cast<size_t>(index)].localId;
+            });
+            add("GetSceneInstanceObjectComponentCountNative", [](uint64_t token, int32_t index) -> int32_t {
+                const auto it = nativeSceneInstances().find(token);
+                if (it == nativeSceneInstances().end() || index < 0 ||
+                    static_cast<size_t>(index) >= it->second.objects.size()) return 0;
+                return static_cast<int32_t>(
+                    it->second.objects[static_cast<size_t>(index)].components.size());
+            });
+            add("GetSceneInstanceComponentTypeNative",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   char* output, int32_t capacity) -> int32_t {
+                const auto it = nativeSceneInstances().find(token);
+                if (it == nativeSceneInstances().end() || objectIndex < 0 ||
+                    static_cast<size_t>(objectIndex) >= it->second.objects.size()) return -1;
+                const auto& components =
+                    it->second.objects[static_cast<size_t>(objectIndex)].components;
+                if (componentIndex < 0 || static_cast<size_t>(componentIndex) >= components.size())
+                    return -1;
+                const auto& type = components[static_cast<size_t>(componentIndex)].type;
+                return copyToBuffer(std::span<const char>(type.data(), type.size()), output, capacity);
+            });
+            add("GetSceneInstanceComponentPropertyCountNative",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex) -> int32_t {
+                const auto it = nativeSceneInstances().find(token);
+                if (it == nativeSceneInstances().end() || objectIndex < 0 ||
+                    static_cast<size_t>(objectIndex) >= it->second.objects.size()) return 0;
+                const auto& components =
+                    it->second.objects[static_cast<size_t>(objectIndex)].components;
+                if (componentIndex < 0 || static_cast<size_t>(componentIndex) >= components.size())
+                    return 0;
+                return static_cast<int32_t>(
+                    components[static_cast<size_t>(componentIndex)].properties.size());
+            });
+            add("GetSceneInstancePropertyNameNative",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   int32_t propertyIndex, char* output, int32_t capacity) -> int32_t {
+                const auto* property =
+                    findNativeSceneProperty(token, objectIndex, componentIndex, propertyIndex);
+                if (!property) return -1;
+                return copyToBuffer(std::span<const char>(property->name.data(), property->name.size()),
+                                    output, capacity);
+            });
+            add("GetSceneInstancePropertyKindNative",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   int32_t propertyIndex) -> int32_t {
+                const auto* property =
+                    findNativeSceneProperty(token, objectIndex, componentIndex, propertyIndex);
+                return property ? static_cast<int32_t>(property->value.index()) : -1;
+            });
+            add("GetSceneInstancePropertyBoolNative",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   int32_t propertyIndex) -> int32_t {
+                const auto* property =
+                    findNativeSceneProperty(token, objectIndex, componentIndex, propertyIndex);
+                const auto* value = property ? std::get_if<bool>(&property->value) : nullptr;
+                return value && *value ? 1 : 0;
+            });
+            add("GetSceneInstancePropertyInt64Native",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   int32_t propertyIndex) -> int64_t {
+                const auto* property =
+                    findNativeSceneProperty(token, objectIndex, componentIndex, propertyIndex);
+                const auto* value = property ? std::get_if<int64_t>(&property->value) : nullptr;
+                return value ? *value : 0;
+            });
+            add("GetSceneInstancePropertyFloatNative",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   int32_t propertyIndex) -> float {
+                const auto* property =
+                    findNativeSceneProperty(token, objectIndex, componentIndex, propertyIndex);
+                const auto* value = property ? std::get_if<float>(&property->value) : nullptr;
+                return value ? *value : 0.f;
+            });
+            add("GetSceneInstancePropertyStringNative",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   int32_t propertyIndex, char* output, int32_t capacity) -> int32_t {
+                const auto* property =
+                    findNativeSceneProperty(token, objectIndex, componentIndex, propertyIndex);
+                const auto* value = property ? std::get_if<std::string>(&property->value) : nullptr;
+                if (!value) return -1;
+                return copyToBuffer(std::span<const char>(value->data(), value->size()),
+                                    output, capacity);
+            });
+            add("GetSceneInstancePropertyVec3Native",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   int32_t propertyIndex) -> Vec3 {
+                const auto* property =
+                    findNativeSceneProperty(token, objectIndex, componentIndex, propertyIndex);
+                const auto* value = property ? std::get_if<core::math::Vector3>(&property->value)
+                                             : nullptr;
+                return value ? Vec3{value->x, value->y, value->z} : Vec3{};
+            });
+            add("GetSceneInstancePropertyEntityNative",
+                [](uint64_t token, int32_t objectIndex, int32_t componentIndex,
+                   int32_t propertyIndex) -> uint32_t {
+                const auto* property =
+                    findNativeSceneProperty(token, objectIndex, componentIndex, propertyIndex);
+                const auto* value = property ? std::get_if<core::SceneEntityRef>(&property->value)
+                                             : nullptr;
+                return value ? value->localId : 0;
+            });
             api.UploadInternalCalls();
         }
 
         std::unique_ptr<ModeContext> load() {
             auto loaded = std::make_unique<ModeContext>(runtime->host);
             if (loaded->context.GetContextId() == -1) throw std::runtime_error("Could not create a Coral load context");
-            const auto apiPath = validateManagedAssemblyPath(runtimeDirectory / "Petrol.Api.dll", runtimeDirectory);
-            auto& api = loaded->context.LoadAssembly(utf8Path(apiPath));
-            if (api.GetLoadStatus() != Coral::AssemblyLoadStatus::Success)
-                throw std::runtime_error("Could not load Petrol.Api.dll");
-            auto& bridge = api.GetLocalType("Petrol.ModeHost");
-            if (!bridge) throw std::runtime_error("Petrol.Api.dll is missing its mode host");
+            if (!sharedApi) sharedApi = acquireSharedPetrolApi(runtimeDirectory);
+            auto& api = *sharedApi->assembly;
             bind(api);
+            loaded->bridge = sharedApi->modeHostType->CreateInstance();
+            if (!loaded->bridge.IsValid())
+                throw std::runtime_error("Could not create a Petrol.ModeHost instance");
             Coral::ScopedString path = Coral::String::New(utf8Path(assembly));
-            if (bridge.InvokeStaticMethod<int32_t>("Initialize", static_cast<Coral::String>(path)) != 1)
+            Coral::ScopedString contextName = Coral::String::New(loaded->name);
+            if (loaded->bridge.InvokeMethod<int32_t>("Initialize",
+                    static_cast<Coral::String>(path),
+                    static_cast<Coral::String>(contextName)) != 1)
                 throw std::runtime_error("Could not initialize C# mode " + utf8Path(assembly));
-            loaded->bridge = &bridge;
             return loaded;
         }
 
@@ -1122,7 +1327,7 @@ namespace csharp {
                 State* previous;
                 ~ActiveScope() { active = previous; }
             } scope{std::exchange(active, this)};
-            mode->bridge->InvokeStaticMethod(hook, std::move(args)...);
+            mode->bridge.InvokeMethod(hook, std::move(args)...);
         }
 
         void unloadMode() {
@@ -1132,6 +1337,7 @@ namespace csharp {
                 system->setWantMouseCapture(false);
             resetHandles();
             reloadRequested = false;
+            if (mode) mode->bridge.Destroy();
             mode.reset();
         }
 
@@ -1141,13 +1347,35 @@ namespace csharp {
             return runtimeDirectory / "user_data" / stem;
         }
 
+        static std::vector<State*>& hosts() {
+            static auto* list = new std::vector<State*>();
+            return *list;
+        }
+
+        static void registerHost(State* state) {
+            auto& list = hosts();
+            if (std::find(list.begin(), list.end(), state) == list.end())
+                list.push_back(state);
+        }
+
+        static void unregisterHost(State* state) {
+            auto& list = hosts();
+            list.erase(std::remove(list.begin(), list.end(), state), list.end());
+        }
+
+        static bool isPrimaryHost(const State* state) {
+            const auto& list = hosts();
+            return !list.empty() && list.front() == state;
+        }
+
         static thread_local State* active;
         std::filesystem::path runtimeDirectory;
         std::filesystem::path storageRoot;
         std::filesystem::path assembly;
         std::shared_ptr<CoralRuntime> runtime;
+        std::shared_ptr<SharedPetrolApi> sharedApi;
         std::unique_ptr<ModeContext> mode;
-        std::unordered_map<uint64_t, std::weak_ptr<GameObject>> units;
+        std::unordered_set<uint64_t> exposedHandles;
 #ifdef PETROL_ENABLE_RMLUI
         std::unordered_set<uint64_t> uiDocuments;
 #endif
@@ -1174,7 +1402,9 @@ namespace csharp {
         if (m_state->mode) throw std::logic_error("C# mode already started");
         m_state->assembly = validateManagedAssemblyPath(assembly);
         m_state->runtime = acquireCoralRuntime(m_state->runtimeDirectory);
+        if (!m_state->sharedApi) m_state->sharedApi = acquireSharedPetrolApi(m_state->runtimeDirectory);
         m_state->mode = m_state->load();
+        CSharpHost::State::registerHost(m_state.get());
         m_state->invoke("OnStart");
     }
 
@@ -1204,8 +1434,11 @@ namespace csharp {
         constexpr int maxSteps = 5;
         if (std::isfinite(dt))
             m_state->fixedAccumulator += std::clamp<double>(dt, 0, fixedDt * maxSteps);
+        const bool sceneDriver = CSharpHost::State::isPrimaryHost(m_state.get());
         for (int step = 0; step < maxSteps && m_state->fixedAccumulator >= fixedDt; ++step) {
             m_state->invoke("OnFixedUpdate", static_cast<float>(fixedDt));
+            if (sceneDriver)
+                core::managedSceneRuntime().fixedUpdate(static_cast<float>(fixedDt));
             m_state->fixedAccumulator -= fixedDt;
         }
     }
@@ -1213,10 +1446,14 @@ namespace csharp {
     void CSharpHost::update(float dt) {
         PETROL_PROFILE_SCOPE("CSharp::update");
         m_state->invoke("OnUpdate", dt);
+        if (CSharpHost::State::isPrimaryHost(m_state.get()))
+            core::managedSceneRuntime().update(dt);
     }
     void CSharpHost::lateUpdate(float dt) {
         PETROL_PROFILE_SCOPE("CSharp::lateUpdate");
         m_state->invoke("OnLateUpdate", dt);
+        if (CSharpHost::State::isPrimaryHost(m_state.get()))
+            core::managedSceneRuntime().lateUpdate(dt);
     }
 
     void CSharpHost::sessionReset() {
@@ -1234,6 +1471,8 @@ namespace csharp {
 
     void CSharpHost::shutdown() {
         m_state->unloadMode();
+        CSharpHost::State::unregisterHost(m_state.get());
+        m_state->sharedApi.reset();
         m_state->runtime.reset();
         m_state->fixedAccumulator = 0;
     }

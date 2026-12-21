@@ -1,8 +1,11 @@
 #include "CoralRuntime.hpp"
 
+#include "engine/ManagedSceneRuntime.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 
@@ -120,5 +123,92 @@ namespace csharp {
         auto active = std::make_shared<CoralRuntime>(directory);
         runtime = active;
         return active;
+    }
+
+    namespace {
+        template<class Callback>
+        void invokeSceneHook(void* context, Callback&& callback) noexcept {
+            auto* api = static_cast<SharedPetrolApi*>(context);
+            if (!api || !api->sceneType || !*api->sceneType) return;
+            try {
+                callback(*api->sceneType);
+            } catch (const std::exception& error) {
+                std::cerr << "[C#] managed scene hook failed: " << error.what() << '\n';
+            } catch (...) {
+                std::cerr << "[C#] managed scene hook failed\n";
+            }
+        }
+    }
+
+    SharedPetrolApi::~SharedPetrolApi() {
+        core::managedSceneRuntime().uninstall(this);
+    }
+
+    std::shared_ptr<SharedPetrolApi> acquireSharedPetrolApi(
+            const std::filesystem::path& runtimeDirectory) {
+        const auto normalized = std::filesystem::absolute(runtimeDirectory).lexically_normal();
+        static std::weak_ptr<SharedPetrolApi> sharedRuntime;
+        if (auto active = sharedRuntime.lock()) {
+            if (active->runtimeDirectory != normalized)
+                throw std::runtime_error("The active shared Petrol.Api context uses a different runtime directory");
+            return active;
+        }
+        auto runtime = acquireCoralRuntime(normalized);
+        const auto apiPath = validateManagedAssemblyPath(normalized / "Petrol.Api.dll", normalized);
+        auto shared = std::make_shared<SharedPetrolApi>();
+        shared->runtimeDirectory = normalized;
+        shared->runtime = runtime;
+        shared->context = runtime->host.CreateSharedAssemblyLoadContext(
+            "Petrol.Api", utf8Path(normalized));
+        if (shared->context.GetContextId() == -1)
+            throw std::runtime_error("Could not create the shared C# Petrol.Api load context");
+        auto& assembly = shared->context.LoadAssembly(utf8Path(apiPath));
+        if (assembly.GetLoadStatus() != Coral::AssemblyLoadStatus::Success)
+            throw std::runtime_error("Could not load Petrol.Api.dll into the shared load context");
+        shared->assembly = &assembly;
+        shared->modeHostType = &assembly.GetLocalType("Petrol.ModeHost");
+        shared->mountHostType = &assembly.GetLocalType("Petrol.MountHost");
+        shared->sceneType = &assembly.GetLocalType("Petrol.Scene");
+        if (!shared->modeHostType || !*shared->modeHostType ||
+            !shared->mountHostType || !*shared->mountHostType ||
+            !shared->sceneType || !*shared->sceneType) {
+            throw std::runtime_error("Petrol.Api.dll is missing its managed scene runtime types");
+        }
+        auto* context = shared.get();
+        core::ManagedSceneHooks hooks;
+        hooks.context = context;
+        hooks.fixedUpdate = [](void* ctx, float dt) {
+            invokeSceneHook(ctx, [dt](Coral::Type& scene) {
+                scene.InvokeStaticMethod("EngineFixedUpdate", dt);
+            });
+        };
+        hooks.update = [](void* ctx, float dt) {
+            invokeSceneHook(ctx, [dt](Coral::Type& scene) {
+                scene.InvokeStaticMethod("EngineUpdate", dt);
+            });
+        };
+        hooks.lateUpdate = [](void* ctx, float dt) {
+            invokeSceneHook(ctx, [dt](Coral::Type& scene) {
+                scene.InvokeStaticMethod("EngineLateUpdate", dt);
+            });
+        };
+        hooks.frameFallback = [](void* ctx, float dt) {
+            invokeSceneHook(ctx, [dt](Coral::Type& scene) {
+                scene.InvokeStaticMethod("EngineFrame", dt);
+            });
+        };
+        hooks.resetSession = [](void* ctx) {
+            invokeSceneHook(ctx, [](Coral::Type& scene) {
+                scene.InvokeStaticMethod("EngineResetSession");
+            });
+        };
+        hooks.shutdown = [](void* ctx) {
+            invokeSceneHook(ctx, [](Coral::Type& scene) {
+                scene.InvokeStaticMethod("EngineShutdown");
+            });
+        };
+        core::managedSceneRuntime().install(hooks);
+        sharedRuntime = shared;
+        return shared;
     }
 }

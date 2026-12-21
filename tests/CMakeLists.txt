@@ -219,6 +219,20 @@ if(PETROL_ENABLE_CSHARP)
     add_test(NAME csharp_mount COMMAND PetrolEngine.CSharpMountTests
         "${csharp_mount_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>")
 
+    add_executable(PetrolEngine.CSharpSceneTests csharp_scene_test.cpp)
+    target_compile_features(PetrolEngine.CSharpSceneTests PRIVATE cxx_std_20)
+    target_link_libraries(PetrolEngine.CSharpSceneTests PRIVATE PetrolEngine.CSharp)
+    add_dependencies(PetrolEngine.CSharpSceneTests
+        PetrolEngine.CSharp.SceneTestMount
+        PetrolEngine.CSharp.SceneTestMode
+        PetrolEngine.CSharp.SceneFallbackMode)
+    get_target_property(csharp_scene_mount_assembly PetrolEngine.CSharp.SceneTestMount PETROL_MANAGED_ASSEMBLY)
+    get_target_property(csharp_scene_mode_assembly PetrolEngine.CSharp.SceneTestMode PETROL_MANAGED_ASSEMBLY)
+    get_target_property(csharp_scene_fallback_assembly PetrolEngine.CSharp.SceneFallbackMode PETROL_MANAGED_ASSEMBLY)
+    add_test(NAME csharp_scene COMMAND PetrolEngine.CSharpSceneTests
+        "${csharp_scene_mount_assembly}" "${csharp_scene_mode_assembly}"
+        "${csharp_scene_fallback_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>")
+
     get_target_property(csharp_debug_overlay_assembly PetrolEngine.CSharp.DebugOverlay PETROL_MANAGED_ASSEMBLY)
     get_target_property(csharp_sandbox_tests_assembly PetrolEngine.CSharp.SandboxTests PETROL_MANAGED_ASSEMBLY)
     add_test(NAME csharp_sandbox COMMAND "${PETROL_DOTNET}" "${csharp_sandbox_tests_assembly}"

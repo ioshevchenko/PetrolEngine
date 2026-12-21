@@ -1,0 +1,266 @@
+using Petrol;
+
+namespace Petrol.SceneTestMode;
+
+public sealed class ButtonComponent : Component
+{
+    public event Action? OnPressed;
+    public string Label { get; set; } = string.Empty;
+    public bool HasSubscribers => OnPressed is not null;
+    public void Press() => OnPressed?.Invoke();
+}
+
+public sealed class DoorComponent : Component
+{
+    public float OpenAngle { get; set; }
+    public bool IsOpen { get; private set; }
+    public int OpenCount { get; private set; }
+    public void Open()
+    {
+        IsOpen = true;
+        OpenCount++;
+    }
+}
+
+public sealed class ControllerComponent : Component
+{
+    public GameObject? ButtonEntity { get; set; }
+    public GameObject? DoorEntity { get; set; }
+    public string Label { get; set; } = string.Empty;
+    public bool Enabled { get; set; }
+    public int Count { get; set; }
+    public float Delay { get; set; }
+    public Vec3 Offset { get; set; }
+    public bool Subscribed { get; private set; }
+
+    public override void OnStart()
+    {
+        var button = ButtonEntity?.GetComponent<ButtonComponent>()
+            ?? throw new InvalidOperationException("Controller cannot resolve button entity.");
+        var door = DoorEntity?.GetComponent<DoorComponent>()
+            ?? throw new InvalidOperationException("Controller cannot resolve door entity.");
+        button.OnPressed += () => SceneInstance!.Schedule(Delay, door.Open);
+        Subscribed = true;
+    }
+}
+
+public sealed class SceneTestMode : GameMode
+{
+    private const string ScenePath = "mount://scene-fixture/built/button_door";
+    private const float Tick = 1f / 16f;
+    private const int HalfSecondTicks = 8;
+
+    private int _phase;
+    private int _elapsedTicks;
+    private int _waitTicks;
+    private bool _done;
+    private SceneInstance? _a;
+    private SceneInstance? _b;
+    private SceneInstance? _c;
+    private ButtonComponent? _buttonB;
+    private DoorComponent? _doorA;
+    private DoorComponent? _doorB;
+    private DoorComponent? _doorC;
+
+    public override void OnStart()
+    {
+        ComponentRegistry.Register<ButtonComponent>("test.button",
+            (component, reader) => component.Label = reader.GetString("label"));
+        ComponentRegistry.Register<DoorComponent>("test.door",
+            (component, reader) => component.OpenAngle = reader.GetFloat("openAngle"));
+        ComponentRegistry.Register<ControllerComponent>("test.controller", (component, reader) =>
+        {
+            component.ButtonEntity = reader.GetEntity("button");
+            component.DoorEntity = reader.GetEntity("door");
+            component.Label = reader.GetString("label");
+            component.Enabled = reader.GetBool("enabled");
+            component.Count = reader.GetInt("count");
+            component.Delay = reader.GetFloat("delay");
+            component.Offset = reader.GetVec3("offset");
+        });
+        Engine.Log("scene test mode start");
+    }
+
+    private static void Check(bool condition, string message)
+    {
+        if (!condition)
+            Engine.Log($"FAIL: {message}");
+    }
+
+    public override void OnUpdate(float dt)
+    {
+        if (_done) return;
+        Check(MathF.Abs(dt - Tick) < 1e-6f, $"unexpected dt {dt}");
+        switch (_phase)
+        {
+        case 0:
+            SetupPhase();
+            return;
+        case 1:
+            if (++_elapsedTicks < HalfSecondTicks)
+            {
+                Check(!_doorA!.IsOpen && !_doorB!.IsOpen,
+                    $"test1 door opened early at tick {_elapsedTicks}");
+                return;
+            }
+            Check(_doorA!.IsOpen && _doorA.OpenCount == 1,
+                "test1 door did not open at exactly 0.5s");
+            Check(!_doorB!.IsOpen && _doorB.OpenCount == 0,
+                "test2 instance B door opened from A press");
+            Engine.Log("scene test1 pass");
+            _buttonB!.Press();
+            _phase = 2;
+            _elapsedTicks = 0;
+            return;
+        case 2:
+            if (++_elapsedTicks < HalfSecondTicks)
+            {
+                Check(_doorA!.IsOpen, "test2 instance A door closed unexpectedly");
+                Check(!_doorB!.IsOpen, $"test2 instance B opened early at tick {_elapsedTicks}");
+                return;
+            }
+            Check(_doorA!.IsOpen && _doorA.OpenCount == 1, "test2 instance A changed");
+            Check(_doorB!.IsOpen && _doorB.OpenCount == 1, "test2 instance B did not open");
+            Engine.Log("scene test2 pass");
+            BeginCancelPhase();
+            return;
+        case 3:
+            ++_elapsedTicks;
+            Check(!_doorC!.IsOpen, "test4 cancelled door opened before destroy");
+            _c!.Destroy();
+            Check(!_c.IsAlive, "test4 instance still alive after Destroy");
+            Check(_c.FindByLocalId(3) is null, "test4 localId map not released");
+            Check(_c.Objects.Count == 0, "test4 objects list not released");
+            _phase = 4;
+            _waitTicks = 0;
+            return;
+        case 4:
+            if (++_waitTicks < HalfSecondTicks + 2)
+            {
+                Check(_doorC!.OpenCount == 0, "test4 cancelled timer fired after Destroy");
+                return;
+            }
+            Check(_doorC!.OpenCount == 0, "test4 delayed timer fired after Destroy");
+            Engine.Log("scene test4 pass");
+            RepeatReloadPhase();
+            if (!_done) Engine.Log("scene test5 pass");
+            Check(ComponentRegistry.IsRegistered("test.mount_component"),
+                "mount component registration missing before Unmount");
+            if (Mounts.Disable("scene-fixture"))
+            {
+                Check(!ComponentRegistry.IsRegistered("test.mount_component"),
+                    "mount component registration survived Unmount");
+                Engine.Log("scene unmount pass");
+            }
+            else
+            {
+                Engine.Log("FAIL: could not disable scene-fixture mount");
+            }
+            _done = true;
+            Engine.Log("scene tests passed");
+            return;
+        default:
+            return;
+        }
+    }
+
+    private void SetupPhase()
+    {
+        _a = Scene.Instantiate(ScenePath);
+        _b = Scene.Instantiate(ScenePath);
+        Check(_a is not null && _b is not null, "test1 Instantiate returned null");
+        if (_a is null || _b is null) { _done = true; return; }
+        Check(_a.Objects.Count == 4, "expected four scene objects");
+        Check(_a.FindByLocalId(1) is not null && _a.FindByLocalId(2) is not null &&
+              _a.FindByLocalId(3) is not null && _a.FindByLocalId(4) is not null,
+            "LocalId map incomplete");
+
+        var controllerA = _a.FindByLocalId(1)?.GetComponent<ControllerComponent>();
+        var buttonA = _a.FindByLocalId(2)?.GetComponent<ButtonComponent>();
+        _doorA = _a.FindByLocalId(3)?.GetComponent<DoorComponent>();
+        var floorA = _a.FindByLocalId(4);
+        Check(controllerA is not null, "controller component missing");
+        Check(buttonA is not null && _doorA is not null && floorA is not null,
+            "button/door/floor components missing");
+        Check(floorA?.GetComponent<Component>() is not null,
+            "mount-registered component factory did not create floor component");
+        Check(controllerA is not null && controllerA.Label == "main" && controllerA.Enabled &&
+              controllerA.Count == 7 && MathF.Abs(controllerA.Delay - 0.5f) < 1e-6f &&
+              controllerA.Offset == new Vec3(1f, 2f, 3f),
+            "typed component properties did not round-trip");
+        Check(controllerA is not null && controllerA.Subscribed,
+            "controller OnStart did not subscribe to button event");
+        Check(buttonA is not null && buttonA.Label == "door_button" && buttonA.HasSubscribers,
+            "delayed OnStart did not resolve button/door via EntityRef and subscribe");
+        Check(_doorA is not null && MathF.Abs(_doorA.OpenAngle - 90f) < 1e-6f,
+            "door float property did not round-trip");
+
+        _buttonB = _b.FindByLocalId(2)?.GetComponent<ButtonComponent>();
+        _doorB = _b.FindByLocalId(3)?.GetComponent<DoorComponent>();
+        Check(_buttonB is not null && _doorB is not null && _buttonB.HasSubscribers,
+            "second instance components not ready");
+        if (buttonA is not null && _doorA is not null)
+        {
+            buttonA.Press();
+            Check(!_doorA.IsOpen, "test1 door opened synchronously on press");
+        }
+        _phase = 1;
+        _elapsedTicks = 0;
+    }
+
+    private void BeginCancelPhase()
+    {
+        _c = Scene.Instantiate(ScenePath);
+        Check(_c is not null, "test4 Instantiate returned null");
+        if (_c is null) { _done = true; return; }
+        var buttonC = _c.FindByLocalId(2)?.GetComponent<ButtonComponent>();
+        _doorC = _c.FindByLocalId(3)?.GetComponent<DoorComponent>();
+        Check(buttonC is not null && _doorC is not null && buttonC.HasSubscribers,
+            "test4 components missing");
+        buttonC?.Press();
+        _phase = 3;
+        _elapsedTicks = 0;
+    }
+
+    private void RepeatReloadPhase()
+    {
+        var first = Scene.Instantiate(ScenePath);
+        Check(first is not null && first.IsAlive && first.Objects.Count == 4,
+            "test5 first Instantiate failed");
+        first?.Destroy();
+        Check(first is null || !first.IsAlive, "test5 first instance still alive");
+        var second = Scene.Instantiate(ScenePath);
+        Check(second is not null && second.IsAlive && second.Objects.Count == 4,
+            "test5 reload Instantiate failed");
+        Check(second?.FindByLocalId(3)?.GetComponent<DoorComponent>() is not null,
+            "test5 reload component missing");
+        var handle = second?.Schedule(0.5f, static () => { });
+        Check(handle is { IsActive: true }, "test5 schedule handle not active");
+        handle?.Cancel();
+        Check(handle is not { IsActive: true }, "test5 schedule handle did not cancel");
+        second?.Destroy();
+        Check(second is null || !second.IsAlive, "test5 second instance still alive");
+        _a?.Destroy();
+        _b?.Destroy();
+        Check(_a is null || !_a.IsAlive, "test2 cleanup A failed");
+        Check(_b is null || !_b.IsAlive, "test2 cleanup B failed");
+        // Left alive so the native test can trigger sessionReset while a Schedule timer is
+        // pending; the timer callback must never fire afterwards.
+        var resetInstance = Scene.Instantiate(ScenePath);
+        Check(resetInstance is not null && resetInstance.IsAlive,
+            "test4 sessionReset Instantiate failed");
+        if (resetInstance is not null)
+        {
+            var resetButton = resetInstance.FindByLocalId(2)?.GetComponent<ButtonComponent>();
+            Check(resetButton is not null && resetButton.HasSubscribers,
+                "test4 sessionReset components missing");
+            resetButton?.Press();
+            resetInstance.Schedule(1.0f, () => Engine.Log("FAIL: sessionReset timer fired"));
+        }
+    }
+
+    public override void OnSessionReset()
+    {
+        Engine.Log("scene session reset");
+    }
+}

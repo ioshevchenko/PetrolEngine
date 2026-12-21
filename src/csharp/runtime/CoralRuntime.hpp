@@ -2,7 +2,11 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
+#include <Coral/Assembly.hpp>
 #include <Coral/HostInstance.hpp>
 
 namespace csharp {
@@ -20,6 +24,23 @@ namespace csharp {
     };
 
     [[nodiscard]] std::shared_ptr<CoralRuntime> acquireCoralRuntime(const std::filesystem::path& directory);
+
+    // One shared non-collectible Petrol.Api load context per process. Every mode/mount
+    // collectible context resolves Petrol.Api from here, so managed component factories,
+    // SceneInstance state and the Scene API share one identity across mounts and modes.
+    struct SharedPetrolApi {
+        std::filesystem::path runtimeDirectory;
+        std::shared_ptr<CoralRuntime> runtime;
+        Coral::AssemblyLoadContext context;
+        Coral::ManagedAssembly* assembly = nullptr;
+        Coral::Type* modeHostType = nullptr;
+        Coral::Type* mountHostType = nullptr;
+        Coral::Type* sceneType = nullptr;
+        ~SharedPetrolApi();
+    };
+
+    [[nodiscard]] std::shared_ptr<SharedPetrolApi> acquireSharedPetrolApi(
+        const std::filesystem::path& runtimeDirectory);
 
     // Canonicalizes and validates a managed assembly path before passing it to CoreCLR:
     // verifies it exists, is a regular .dll file, and (when allowedRoot is non-empty)

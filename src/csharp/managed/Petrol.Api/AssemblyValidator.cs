@@ -58,6 +58,8 @@ public static class AssemblyValidator
         "Action", "Action`1", "Action`2", "Action`3", "Action`4", "Action`5", "Action`6", "Action`7", "Action`8",
         "Func`1", "Func`2", "Func`3", "Func`4", "Func`5", "Func`6", "Func`7", "Func`8", "Func`9",
         "Predicate`1", "Comparison`1", "Converter`2", "EventHandler", "EventHandler`1", "EventArgs",
+        // Field-like C# events lower to Delegate.Combine/Remove + Interlocked.CompareExchange.
+        "Delegate", "MulticastDelegate",
         "IDisposable", "IAsyncDisposable", "IEquatable`1", "IComparable", "IComparable`1",
         "IFormattable", "ISpanFormattable", "IFormatProvider", "ICloneable", "IReadOnlyCollection`1",
         "Math", "MathF", "BitConverter", "Random", "Guid", "HashCode", "Convert",
@@ -564,6 +566,7 @@ public static class AssemblyValidator
             "System.Diagnostics" => AllowedDiagnosticsTypes.Contains(name),
             "System.Reflection" => AllowedReflectionTypes.Contains(name),
             "System.Runtime.Versioning" => AllowedVersioningTypes.Contains(name),
+            "System.Threading" => name == "Interlocked",
             _ => false,
         };
     }

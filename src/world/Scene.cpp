@@ -349,18 +349,36 @@ namespace core {
         }
     }
 
-    std::vector<GameObject*> Scene::applySceneAsset(const SceneAsset& asset,
-                                                    bool registerObjectTrees) const {
+    std::vector<GameObject*> Scene::applySceneAsset(
+            const SceneAsset& asset, bool registerObjectTrees,
+            std::unordered_map<uint32_t, GameObject*>* outLocalIds) const {
         std::vector<GameObject*> applied;
         applied.reserve(asset.entities.size());
         for (const auto& entity : asset.entities) {
             // Only entities that actually carry a SceneNode tree register into Scene::getObject()
             // space; scene-level section entities are standalone meshes like the legacy loader.
             const bool registerTree = registerObjectTrees && !entity.nodes.empty();
-            if (GameObject* unit = applySceneAssetEntity(entity, asset, registerTree))
+            if (GameObject* unit = applySceneAssetEntity(entity, asset, registerTree)) {
                 applied.push_back(unit);
+                if (outLocalIds && entity.localId != 0) (*outLocalIds)[entity.localId] = unit;
+            }
         }
         return applied;
+    }
+
+    std::optional<SceneAsset> Scene::resolveSceneAsset(const std::string& path,
+                                                       bool loadObjects) const {
+        if (const auto* loader = SceneAssetLoaderRegistry::instance().findSceneAssetLoader()) {
+            auto asset = loader->loadSceneAsset(*this, path, loadObjects);
+            if (!asset) return std::nullopt;
+            if (!asset->resolvedSource.valid()) {
+                auto resolved = core::package::resolveActiveResource(
+                    path, asset->kind == SceneAssetKind::Scene ? "scene" : "model", {});
+                if (resolved.found()) asset->resolvedSource = resolved.identity;
+            }
+            return asset;
+        }
+        return std::nullopt;
     }
 
     GameObject* Scene::applySceneAssetEntity(const SceneAssetEntity& entity,
@@ -1140,12 +1158,7 @@ namespace core {
 
     void Scene::load(const std::string &path, bool b) const {
         if (const auto* loader = SceneAssetLoaderRegistry::instance().findSceneAssetLoader()) {
-            if (auto asset = loader->loadSceneAsset(*this, path, b)) {
-                if (!asset->resolvedSource.valid()) {
-                    auto resolved = core::package::resolveActiveResource(
-                        path, asset->kind == SceneAssetKind::Scene ? "scene" : "model", {});
-                    if (resolved.found()) asset->resolvedSource = resolved.identity;
-                }
+            if (auto asset = resolveSceneAsset(path, b)) {
                 applySceneAsset(*asset, asset->kind == SceneAssetKind::Scene);
                 return;
             }

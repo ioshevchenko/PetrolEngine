@@ -172,6 +172,48 @@ add_custom_target(PetrolEngine.CSharp.TestMount DEPENDS "${test_mount_output}/Pe
 set_property(TARGET PetrolEngine.CSharp.TestMount PROPERTY PETROL_MANAGED_ASSEMBLY
     "${test_mount_output}/Petrol.TestMount.dll")
 
+set(scene_test_mount_project "${managed_root}/Petrol.SceneTestMount/Petrol.SceneTestMount.csproj")
+set(scene_test_mount_output "${CMAKE_CURRENT_BINARY_DIR}/scene-test-mount")
+file(GLOB scene_test_mount_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.SceneTestMount/*.cs")
+add_custom_command(
+    OUTPUT "${scene_test_mount_output}/Petrol.SceneTestMount.dll"
+    COMMAND "${PETROL_DOTNET}" build "${scene_test_mount_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/scene-test-mount-artifacts" -o "${scene_test_mount_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
+    DEPENDS "${scene_test_mount_project}" ${scene_test_mount_sources} "${api_dll}"
+    VERBATIM)
+add_custom_target(PetrolEngine.CSharp.SceneTestMount DEPENDS "${scene_test_mount_output}/Petrol.SceneTestMount.dll")
+set_property(TARGET PetrolEngine.CSharp.SceneTestMount PROPERTY PETROL_MANAGED_ASSEMBLY
+    "${scene_test_mount_output}/Petrol.SceneTestMount.dll")
+
+set(scene_test_mode_project "${managed_root}/Petrol.SceneTestMode/Petrol.SceneTestMode.csproj")
+set(scene_test_mode_output "${CMAKE_CURRENT_BINARY_DIR}/scene-test-mode")
+file(GLOB scene_test_mode_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.SceneTestMode/*.cs")
+add_custom_command(
+    OUTPUT "${scene_test_mode_output}/Petrol.SceneTestMode.dll"
+    COMMAND "${PETROL_DOTNET}" build "${scene_test_mode_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/scene-test-mode-artifacts" -o "${scene_test_mode_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
+    DEPENDS "${scene_test_mode_project}" ${scene_test_mode_sources} "${api_dll}"
+    VERBATIM)
+add_custom_target(PetrolEngine.CSharp.SceneTestMode DEPENDS "${scene_test_mode_output}/Petrol.SceneTestMode.dll")
+set_property(TARGET PetrolEngine.CSharp.SceneTestMode PROPERTY PETROL_MANAGED_ASSEMBLY
+    "${scene_test_mode_output}/Petrol.SceneTestMode.dll")
+
+set(scene_fallback_mode_project "${managed_root}/Petrol.SceneFallbackMode/Petrol.SceneFallbackMode.csproj")
+set(scene_fallback_mode_output "${CMAKE_CURRENT_BINARY_DIR}/scene-fallback-mode")
+file(GLOB scene_fallback_mode_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.SceneFallbackMode/*.cs")
+add_custom_command(
+    OUTPUT "${scene_fallback_mode_output}/Petrol.SceneFallbackMode.dll"
+    COMMAND "${PETROL_DOTNET}" build "${scene_fallback_mode_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/scene-fallback-mode-artifacts" -o "${scene_fallback_mode_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
+    DEPENDS "${scene_fallback_mode_project}" ${scene_fallback_mode_sources} "${api_dll}"
+    VERBATIM)
+add_custom_target(PetrolEngine.CSharp.SceneFallbackMode DEPENDS "${scene_fallback_mode_output}/Petrol.SceneFallbackMode.dll")
+set_property(TARGET PetrolEngine.CSharp.SceneFallbackMode PROPERTY PETROL_MANAGED_ASSEMBLY
+    "${scene_fallback_mode_output}/Petrol.SceneFallbackMode.dll")
+
 set(sandbox_bad_project "${managed_root}/Petrol.SandboxViolations/Petrol.SandboxViolations.csproj")
 set(sandbox_bad_output "${CMAKE_CURRENT_BINARY_DIR}/sandbox-violations")
 file(GLOB sandbox_bad_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.SandboxViolations/*.cs")

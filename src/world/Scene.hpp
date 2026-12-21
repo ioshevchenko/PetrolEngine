@@ -4,6 +4,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <core/Package/ResourceIdentity.hpp>
@@ -72,8 +73,14 @@ namespace core {
         // lights/colliders from CPU-only descriptors without runtime-format knowledge.
         // `registerObjectTrees` mirrors the world-load path's scene-object registration (asset
         // spawn deliberately leaves nodes out of Scene::getObject()).
-        std::vector<GameObject*> applySceneAsset(const SceneAsset& asset,
-                                                 bool registerObjectTrees = false) const;
+        // Optional `outLocalIds` receives entity.localId -> created object entries. Legacy
+        // assets with localId == 0 are not inserted into the map.
+        std::vector<GameObject*> applySceneAsset(
+            const SceneAsset& asset, bool registerObjectTrees = false,
+            std::unordered_map<uint32_t, GameObject*>* outLocalIds = nullptr) const;
+        // Resolves a scene descriptor through the loader registry without applying it.
+        std::optional<SceneAsset> resolveSceneAsset(const std::string& path,
+                                                    bool loadObjects) const;
         GameObject* applySceneAssetEntity(const SceneAssetEntity& entity,
                                           const SceneAsset& asset,
                                           bool registerObjectTree = false) const;

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "animation/AnimationTypes.hpp"
@@ -309,9 +310,35 @@ namespace core {
         bool shadowCaster = false;
     };
 
+    // Runtime-neutral reference to another entity within the same scene instance.
+    // 0 means "no reference".
+    struct SceneEntityRef {
+        uint32_t localId = 0;
+    };
+
+    // Typed component property value. The alternative order is part of the descriptor contract.
+    using ScenePropertyValue =
+        std::variant<bool, int64_t, float, std::string, math::Vector3, SceneEntityRef>;
+
+    struct SceneProperty {
+        std::string name;
+        ScenePropertyValue value;
+    };
+
+    // Runtime-neutral component descriptor attached to a scene entity.
+    struct SceneComponentDesc {
+        std::string type;
+        std::vector<SceneProperty> properties;
+    };
+
     struct SceneAssetEntity {
         Idstring id;
         std::string sourcePath;
+        // Unique within one scene instance; 0 means "unassigned/legacy".
+        uint32_t localId = 0;
+        // Parent entity localId within the same scene instance; 0 means "no parent".
+        uint32_t parentLocalId = 0;
+        std::vector<SceneComponentDesc> components;
         // Placement of the entity in the owning scene.
         math::Vector3 position;
         math::Quaternion rotation;

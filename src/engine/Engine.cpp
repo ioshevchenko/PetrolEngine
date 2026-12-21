@@ -11,6 +11,7 @@
 #include "core/Package/MountManager.hpp"
 #include "world/SessionLifecycle.hpp"
 #include "PauseGating.hpp"
+#include "ManagedSceneRuntime.hpp"
 
 namespace core {
 
@@ -114,6 +115,9 @@ namespace core {
                 if (m_world) m_world->update(simulationDelta(dt, paused));
             },
             .resetSession = [this] {
+                // Tear down managed scene instances/components while their C# assemblies and
+                // native objects are still alive and before unloading the old world units.
+                managedSceneRuntime().resetSession();
                 if (m_world) m_world->unloadAllUnits();
                 ::world::sessionLifecycle().notifyReset();
                 for (size_t i = 0; i < m_startedOverlays; ++i) m_overlays[i]->onSessionReset();
@@ -171,6 +175,7 @@ namespace core {
     void Engine::update(float dt) {
         if (isQuitRequested() || !m_input_manager) return;
 
+        managedSceneRuntime().beginFrame();
         if (m_runtime) {
             if (dt > MAX_DT) dt = MAX_DT;
             m_totalTime += dt;
@@ -183,7 +188,15 @@ namespace core {
                 for (size_t i = 0; i < m_startedOverlays; ++i) m_overlays[i]->onPostTick(dt);
             }
         }
+        {
+            PETROL_PROFILE_SCOPE("ManagedScene::fallback");
+            managedSceneRuntime().finishFrame(dt);
+        }
         m_input_manager->endFrame();
+    }
+
+    void Engine::fixedUpdate(float fixedDt) {
+        managedSceneRuntime().fixedUpdate(fixedDt);
     }
 
     void Engine::pumpPlatformEvents() {
@@ -207,6 +220,9 @@ namespace core {
             m_runtime->shutdown();
             m_runtime.reset();
         }
+        // Cleanup any managed scene state left after runtime/overlay teardown. ModeHost's
+        // OnShutdown already cleared the scene while its assembly was still loaded.
+        managedSceneRuntime().shutdown();
         m_light_intensity_db.reset();
         m_world.reset();
         m_input_manager.reset();

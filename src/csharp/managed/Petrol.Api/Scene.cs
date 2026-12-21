@@ -3,7 +3,9 @@ namespace Petrol;
 public static class Scene
 {
     private static readonly Dictionary<ulong, GameObject> s_objects = new();
+    private static readonly List<SceneInstance> s_instances = new();
     private static bool s_clearing;
+    private static double s_engineFixedAccumulator;
 
     // Returns null when the asset is unavailable.
     public static GameObject? Spawn(string assetPath, Vec3 pos)
@@ -22,10 +24,39 @@ public static class Scene
         return Native.LoadScene(assetPath);
     }
 
+    // Creates an isolated interactive scene instance with its own LocalId -> GameObject map,
+    // components and Schedule timers. Supports mount:// URIs and plain resource paths.
+    public static SceneInstance? Instantiate(string assetPath)
+    {
+        if (s_clearing)
+            throw new InvalidOperationException("The scene is being cleared.");
+        if (string.IsNullOrWhiteSpace(assetPath))
+            return null;
+        var token = Native.OpenSceneInstance(assetPath);
+        if (token == 0)
+            return null;
+        SceneInstance? instance = null;
+        try
+        {
+            instance = new SceneInstance(token);
+            instance.BuildFromNative();
+            s_instances.Add(instance);
+            return instance;
+        }
+        catch
+        {
+            if (instance is { IsAlive: true })
+                instance.Destroy();
+            else
+                Native.ReleaseSceneInstance(token);
+            throw;
+        }
+    }
+
     public static IReadOnlyList<GameObject> FindAll() =>
         s_clearing ? Array.Empty<GameObject>() : Array.ConvertAll(Native.GetAllHandles(), Wrap);
 
-    private static GameObject Wrap(ulong handle)
+    internal static GameObject Wrap(ulong handle)
     {
         if (!s_objects.TryGetValue(handle, out var gameObject))
             s_objects.Add(handle, gameObject = new GameObject(handle));
@@ -36,6 +67,17 @@ public static class Scene
     {
         if (s_objects.Remove(gameObject.Handle))
             gameObject.Detach();
+    }
+
+    internal static void RegisterInstance(SceneInstance instance)
+    {
+        if (!s_instances.Contains(instance))
+            s_instances.Add(instance);
+    }
+
+    internal static void UnregisterInstance(SceneInstance instance)
+    {
+        s_instances.Remove(instance);
     }
 
     internal static void Tick(Action<Component, float> callback, float dt)
@@ -49,11 +91,74 @@ public static class Scene
         }
     }
 
+    // Engine-driven managed scene phases. These are invoked by the native engine frame loop
+    // through ManagedSceneRuntime, independently of ModeHost / the active IGameRuntime.
+    internal static void EngineFixedUpdate(float dt)
+    {
+        Tick(static (component, step) => component.OnFixedUpdate(step), dt);
+        foreach (var instance in s_instances.ToArray())
+            if (instance.IsAlive) instance.TickFixed(dt);
+    }
+
+    internal static void EngineUpdate(float dt)
+    {
+        Tick(static (component, step) => component.OnUpdate(step), dt);
+        foreach (var instance in s_instances.ToArray())
+        {
+            if (!instance.IsAlive) continue;
+            instance.TickTimers(dt);
+            instance.TickUpdate(dt);
+        }
+    }
+
+    internal static void EngineLateUpdate(float dt)
+    {
+        Tick(static (component, step) => component.OnLateUpdate(step), dt);
+        foreach (var instance in s_instances.ToArray())
+            if (instance.IsAlive) instance.TickLateUpdate(dt);
+    }
+
+    internal static void EngineFrame(float dt)
+    {
+        const double fixedDt = 1.0 / 60.0;
+        const int maxSteps = 5;
+        if (float.IsFinite(dt))
+            s_engineFixedAccumulator += Math.Clamp(dt, 0, fixedDt * maxSteps);
+        for (var step = 0; step < maxSteps && s_engineFixedAccumulator >= fixedDt; ++step)
+        {
+            EngineFixedUpdate((float)fixedDt);
+            s_engineFixedAccumulator -= fixedDt;
+        }
+        EngineUpdate(dt);
+        EngineLateUpdate(dt);
+    }
+
+    internal static void EngineResetSession()
+    {
+        DestroyAllInstances();
+        Clear();
+        s_engineFixedAccumulator = 0;
+    }
+
+    internal static void EngineShutdown()
+    {
+        DestroyAllInstances();
+        Clear();
+        s_engineFixedAccumulator = 0;
+    }
+
+    private static void DestroyAllInstances()
+    {
+        foreach (var instance in s_instances.ToArray())
+            instance.Destroy();
+    }
+
     internal static void Clear()
     {
         s_clearing = true;
         try
         {
+            DestroyAllInstances();
             foreach (var gameObject in s_objects.Values.ToArray())
                 Forget(gameObject);
         }
@@ -81,6 +186,7 @@ public sealed class GameObject
     public string Name => Native.GetName(Handle);
     public Transform Transform { get; }
     public Animator Animator { get; }
+    public SceneInstance? SceneInstance { get; internal set; }
     public int MeshCount => Native.GetMeshCount(Handle);
     public bool Visible
     {
@@ -112,12 +218,29 @@ public sealed class GameObject
 
     public T? GetComponent<T>() where T : Component => _components.OfType<T>().FirstOrDefault();
 
+    internal void AttachSceneComponent(Component component)
+    {
+        _components.Add(component);
+    }
+
+    internal void RemoveComponent(Component component)
+    {
+        _components.Remove(component);
+    }
+
+    internal void ClearComponentsSilently()
+    {
+        _components.Clear();
+    }
+
     internal void Tick(Action<Component, float> callback, float dt)
     {
         foreach (var component in _components.ToArray())
         {
             if (!IsAlive)
                 break;
+            if (component.SceneInstance is not null)
+                continue;
             Component.Invoke(() => callback(component, dt));
         }
     }
@@ -184,12 +307,17 @@ public abstract class Component
 {
     public GameObject GameObject { get; internal set; } = null!;
     public Transform Transform => GameObject.Transform;
+    public SceneInstance? SceneInstance { get; internal set; }
 
     public virtual void OnStart() { }
     public virtual void OnFixedUpdate(float fixedDt) { }
     public virtual void OnUpdate(float dt) { }
     public virtual void OnLateUpdate(float dt) { }
     public virtual void OnDestroy() { }
+
+    public ScheduleHandle Schedule(float delaySeconds, Action callback) =>
+        SceneInstance?.Schedule(delaySeconds, callback) ?? throw new InvalidOperationException(
+            "Component Schedule requires a live SceneInstance.");
 
     internal static void Invoke(Action callback)
     {
