@@ -44,8 +44,11 @@
 #include "csharp/runtime/CSharpRuntime.hpp"
 
 static void registerCSharpLaunchArguments(core::LaunchArguments& args) {
-    args.registerArg("", "csharp", "<assembly.dll>", "Run a standalone C# game mode", {});
-    args.registerArg("", "csharp-overlay", "<assembly.dll>", "Add a C# overlay to the active runtime", {});
+    args.registerFlag("", "debug-overlay", "Enable the built-in debug overlay (F1/F2)", {});
+    args.registerArg("", "csharp", "<assembly.dll>", "Run a standalone C# game mode", {},
+                     core::LaunchArguments::Hidden);
+    args.registerArg("", "csharp-overlay", "<assembly.dll>", "Add a C# overlay to the active runtime", {},
+                     core::LaunchArguments::Hidden);
 }
 
 static std::filesystem::path csharpPath(std::string_view value) {
@@ -585,7 +588,9 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
 #endif
         std::string csharpStandalone;
         std::string csharpOverlay;
+        bool enableDebugOverlay = false;
 #ifdef PETROL_ENABLE_CSHARP
+        enableDebugOverlay = args.hasFlag("debug-overlay");
         csharpStandalone = args.getValue("csharp");
         csharpOverlay = args.getValue("csharp-overlay");
         for (const auto& option : {"csharp", "csharp-overlay"}) {
@@ -666,6 +671,13 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
         }
 
 #ifdef PETROL_ENABLE_CSHARP
+        if (enableDebugOverlay) {
+            if (!makeRuntime) throw std::runtime_error("--debug-overlay requires an active game runtime");
+            const auto debugOverlayPath = executableBasePath / "Petrol.DebugOverlay.dll";
+            if (!std::filesystem::is_regular_file(debugOverlayPath))
+                throw std::runtime_error("Built-in debug overlay not found: " + debugOverlayPath.string());
+            engine->addOverlay(std::make_unique<csharp::CSharpOverlay>(debugOverlayPath, basePath));
+        }
         if (!csharpOverlay.empty()) {
             if (!makeRuntime) throw std::runtime_error("--csharp-overlay requires an active game runtime");
             engine->addOverlay(std::make_unique<csharp::CSharpOverlay>(csharpPath(csharpOverlay), basePath));

@@ -1,6 +1,7 @@
 #ifndef PETROLENGINE_IDSTRING_H
 #define PETROLENGINE_IDSTRING_H
 #include <string>
+#include <string_view>
 #include <cstdint>
 
 namespace core {
@@ -10,6 +11,11 @@ namespace core {
         explicit Idstring(uint64_t hash);
 
         Idstring(const Idstring& other);
+
+        // Process-wide reverse-lookup registry for human-readable names of hashed identifiers.
+        // Used by s() for diagnostics and inspectors; never affects key() or equality.
+        static void intern(uint64_t rawHash, std::string_view text);
+        [[nodiscard]] static std::string lookup(uint64_t rawHash);
 
         // Stable table key, derived ONLY from the hash. Two Idstrings that compare equal must
         // produce the same key — that is the whole point of a hash-derived key, which script

@@ -1,4 +1,5 @@
 #include "Hash64.hpp"
+#include "core/Idstring.hpp"
 
 namespace core::math {
     uint64_t Hash64::hash(const uint8_t *k, const uint64_t length, const uint64_t level) {
@@ -119,7 +120,10 @@ namespace core::math {
         const auto *bytes = reinterpret_cast<const uint8_t *>(input.data());
         const auto length = input.size();
 
-        return hash(bytes, length, level);
+        const uint64_t result = hash(bytes, length, level);
+        if (level == 0 && !input.empty() && input.size() <= 192)
+            core::Idstring::intern(result, input);
+        return result;
     }
 
     void Hash64::mix64(uint64_t &a, uint64_t &b, uint64_t &c) {

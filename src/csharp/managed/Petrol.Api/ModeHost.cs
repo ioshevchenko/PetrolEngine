@@ -7,6 +7,7 @@ internal static class ModeHost
 {
     private static GameMode? s_mode;
 
+    // Every C# GameMode is unconditionally sandboxed (no mode-declared trust bypass).
     public static int Initialize(string assemblyPath)
     {
         if (!Native.IsBound)
@@ -22,7 +23,12 @@ internal static class ModeHost
             directory,
             Path.GetFullPath(Path.Combine(directory, "..", "mounts")),
         };
-        using var stream = OpenAssembly(assemblyPath);
+
+        var assemblyBytes = ReadAssemblyBytes(assemblyPath);
+        ValidateOrThrow(assemblyBytes, assemblyPath);
+        // Block unmanaged DLL resolution from sandboxed modes.
+        context.ResolvingUnmanagedDll += static (_, _) => IntPtr.Zero;
+
         var resolver = new AssemblyDependencyResolver(assemblyPath);
         context.Resolving += (loadContext, name) =>
         {
@@ -42,9 +48,13 @@ internal static class ModeHost
             }
             if (path is null)
                 return null;
-            using var dependency = OpenAssembly(path);
-            return loadContext.LoadFromStream(dependency);
+            var depBytes = ReadAssemblyBytes(path);
+            ValidateOrThrow(depBytes, path);
+            using var depStream = new MemoryStream(depBytes, writable: false);
+            return loadContext.LoadFromStream(depStream);
         };
+
+        using var stream = new MemoryStream(assemblyBytes, writable: false);
         var assembly = context.LoadFromStream(stream);
         var modes = assembly.GetTypes().Where(type => !type.IsAbstract && !type.ContainsGenericParameters &&
             type.IsSubclassOf(typeof(GameMode))).ToArray();
@@ -54,8 +64,24 @@ internal static class ModeHost
         return 1;
     }
 
-    private static FileStream OpenAssembly(string path) =>
-        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+    private static byte[] ReadAssemblyBytes(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
+    private static void ValidateOrThrow(byte[] bytes, string path)
+    {
+        var result = AssemblyValidator.Validate(bytes);
+        if (!result.IsAllowed)
+        {
+            var summary = string.Join("; ", result.Violations.Take(5));
+            throw new InvalidOperationException(
+                $"Sandbox rejected assembly '{Path.GetFileName(path)}': {summary}");
+        }
+    }
 
     public static void OnStart() => s_mode!.OnStart();
     public static void OnFixedUpdate(float dt)

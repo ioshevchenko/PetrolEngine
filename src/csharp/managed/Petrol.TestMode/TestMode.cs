@@ -75,7 +75,39 @@ public sealed class TestMode : GameMode
             document.OnClick("btn", () => Engine.Log("ui click"));
             _uiDocument = document;
         }
+        VerifyStorage();
         Engine.Log("native calls passed");
+    }
+
+    private static void VerifyStorage()
+    {
+        const string configPath = "configs/settings.json";
+        _ = Storage.Delete(configPath);
+        if (Storage.Exists(configPath) || Storage.ReadText(configPath) is not null)
+            throw new InvalidOperationException("Storage file should not exist before writing.");
+
+        const string payload = "{\"volume\":0.8}";
+        if (!Storage.WriteText(configPath, payload) || !Storage.Exists(configPath) ||
+            Storage.ReadText(configPath) != payload)
+            throw new InvalidOperationException("Storage round-trip failed.");
+
+        // Path traversal and absolute paths must be rejected by the native host.
+        string[] blockedPaths =
+        [
+            "../escape.txt",
+            "configs/../../escape.txt",
+            "/etc/passwd",
+            "C:/Windows/win.ini",
+            "",
+        ];
+        foreach (var bad in blockedPaths)
+        {
+            if (Storage.WriteText(bad, "nope") || Storage.Exists(bad) || Storage.ReadBytes(bad) is not null)
+                throw new InvalidOperationException($"Storage accepted forbidden path '{bad}'.");
+        }
+
+        if (!Storage.Delete(configPath) || Storage.Exists(configPath))
+            throw new InvalidOperationException("Storage delete failed.");
     }
 
     private static GameObject SpawnFromTestMount()

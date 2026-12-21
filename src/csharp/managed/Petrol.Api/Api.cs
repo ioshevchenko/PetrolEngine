@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Petrol;
 
@@ -52,6 +53,8 @@ public enum UiInputMode
 
 public readonly record struct MountInfo(string Id, string Title, bool Installed, bool Mounted, bool Required = false);
 
+public readonly record struct ResolvedResource(string MountId, string Path, string CanonicalUri);
+
 public static class Mounts
 {
     public static bool IsInstalled(string id) => Native.IsMountInstalled(id);
@@ -61,6 +64,42 @@ public static class Mounts
     public static bool HasAsset(string mountId, string path, string ext) => Native.MountHasAsset(mountId, path, ext);
     public static byte[]? ReadBytes(string mountId, string path, string ext) => Native.MountReadBytes(mountId, path, ext);
     public static MountInfo[] List() => Native.ListMounts();
+
+    // Resolves an explicit mount:// URI or an implicit resource path through the active
+    // mount order and returns its actual source (mount id + normalized path + canonical URI).
+    public static ResolvedResource? Resolve(string path, string extension = "resource")
+    {
+        var uri = Native.ResolveResource(path, extension);
+        if (uri is null) return null;
+        const string scheme = "mount://";
+        if (!uri.StartsWith(scheme, StringComparison.Ordinal)) return null;
+        var rest = uri[scheme.Length..];
+        var slash = rest.IndexOf('/');
+        if (slash <= 0) return null;
+        return new ResolvedResource(rest[..slash], rest[(slash + 1)..], uri);
+    }
+}
+
+/// <summary>
+/// Isolated per-mode read/write file storage (analogous to s&amp;box FileSystem.Data).
+/// All paths are relative, sandboxed to the mode's own data directory, and enforced by the native host.
+/// </summary>
+public static class Storage
+{
+    public static bool Exists(string path) => Native.StorageExists(path);
+    public static byte[]? ReadBytes(string path) => Native.StorageReadBytes(path);
+    public static bool WriteBytes(string path, ReadOnlySpan<byte> data) => Native.StorageWriteBytes(path, data);
+    public static bool WriteBytes(string path, byte[] data) => Native.StorageWriteBytes(path, data);
+    public static bool Delete(string path) => Native.StorageDelete(path);
+
+    public static string? ReadText(string path)
+    {
+        var bytes = Native.StorageReadBytes(path);
+        return bytes is null ? null : Encoding.UTF8.GetString(bytes);
+    }
+
+    public static bool WriteText(string path, string text) =>
+        Native.StorageWriteBytes(path, Encoding.UTF8.GetBytes(text));
 }
 
 public static class UI
@@ -81,6 +120,26 @@ public static class UI
         return handle == 0 ? null : new UiDocument(handle);
     }
 
+    public static string EscapeRml(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return string.Empty;
+        var builder = new System.Text.StringBuilder(text.Length);
+        foreach (var ch in text)
+        {
+            switch (ch)
+            {
+                case '&': builder.Append("&amp;"); break;
+                case '<': builder.Append("&lt;"); break;
+                case '>': builder.Append("&gt;"); break;
+                case '"': builder.Append("&quot;"); break;
+                case '\'': builder.Append("&#39;"); break;
+                default: builder.Append(ch); break;
+            }
+        }
+        return builder.ToString();
+    }
+
     internal static void Reset()
     {
         Native.ClearUiClicks();
@@ -99,17 +158,38 @@ public sealed class UiDocument
     public bool SetText(string elementId, string text) =>
         _handle != 0 && Native.SetUiText(_handle, elementId, text);
 
+    public bool SetInnerRml(string elementId, string rml) =>
+        _handle != 0 && Native.SetUiInnerRml(_handle, elementId, rml);
+
     public bool SetVisible(string elementId, bool visible) =>
         _handle != 0 && Native.SetUiVisible(_handle, elementId, visible);
 
-    public void OnClick(string elementId, Action callback)
+    public bool SetClass(string elementId, string className, bool active) =>
+        _handle != 0 && Native.SetUiClass(_handle, elementId, className, active);
+
+    public string GetValue(string elementId) =>
+        _handle == 0 ? string.Empty : Native.GetUiValue(_handle, elementId);
+
+    public bool SetValue(string elementId, string value) =>
+        _handle != 0 && Native.SetUiValue(_handle, elementId, value);
+
+    public ulong OnClick(string elementId, Action callback)
     {
         ArgumentNullException.ThrowIfNull(callback);
         if (_handle == 0)
-            return;
+            return 0;
         var token = Native.RegisterUiClick(_handle, elementId, callback);
         if (token != 0)
             _clickTokens.Add(token);
+        return token;
+    }
+
+    public void OffClick(ulong token)
+    {
+        if (token == 0)
+            return;
+        _clickTokens.Remove(token);
+        Native.UnregisterUiClick(token);
     }
 
     public void Close()

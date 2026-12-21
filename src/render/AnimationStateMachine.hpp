@@ -578,6 +578,19 @@ public:
         return it != m_extensions.end() && it->second == valueHash;
     }
 
+    struct ActiveSegmentSnapshot {
+        uint64_t segmentHash = 0;
+        uint64_t stateHash = 0;
+        std::string stateName;
+        float elapsed = 0.f;
+        float speed = 1.f;
+        bool looping = false;
+    };
+
+    [[nodiscard]] std::vector<ActiveSegmentSnapshot> activeSegments() const;
+    [[nodiscard]] std::vector<std::pair<uint64_t, float>> globalVariables() const;
+    [[nodiscard]] std::vector<uint64_t> availableRedirects() const;
+
 private:
     struct SegmentInstance;  // defined below
     bool registerSubsetBytes(std::span<const uint8_t> bytes);

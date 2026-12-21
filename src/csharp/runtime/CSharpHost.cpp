@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <span>
@@ -21,6 +23,7 @@
 #include "core/Manager/PackageManager.hpp"
 #include "core/Math/Hash64.hpp"
 #include "core/Package/GameMountRegistry.hpp"
+#include "core/Package/MountManager.hpp"
 #include "input/KeyboardController.hpp"
 #include "input/InputSystem.hpp"
 #include "world/Scene.hpp"
@@ -84,6 +87,79 @@ namespace csharp {
 
         std::string_view text(const char* bytes, int32_t size) {
             return bytes && size > 0 ? std::string_view(bytes, size) : std::string_view{};
+        }
+
+        constexpr size_t kMaxStorageFileBytes = 16 * 1024 * 1024;  // 16 MiB per file
+        constexpr size_t kMaxStorageTotalBytes = 64 * 1024 * 1024; // 64 MiB per mode
+
+        std::string sanitizeStorageId(std::string_view raw) {
+            std::string out;
+            out.reserve(raw.size());
+            for (unsigned char ch : raw) {
+                if (std::isalnum(ch) || ch == '_' || ch == '-' || ch == '.') {
+                    out.push_back(static_cast<char>(ch));
+                } else {
+                    out.push_back('_');
+                }
+            }
+            if (out.empty() || out == "." || out == "..") return "default";
+            return out;
+        }
+
+        // Validates and resolves a mode-relative storage path strictly inside `root`.
+        // Rejects absolute paths, drive letters, `..` / `.` segments, NUL/control chars,
+        // and symlinks escaping `root`.
+        std::optional<std::filesystem::path> resolveStoragePath(
+            const std::filesystem::path& root,
+            std::string_view relPath) {
+            if (root.empty() || relPath.empty() || relPath.size() > 512) return std::nullopt;
+            if (relPath.front() == '/' || relPath.front() == '\\') return std::nullopt;
+
+            std::filesystem::path cleanRel;
+            size_t pos = 0;
+            while (pos < relPath.size()) {
+                size_t sep = relPath.find_first_of("/\\", pos);
+                std::string_view seg = (sep == std::string_view::npos)
+                    ? relPath.substr(pos)
+                    : relPath.substr(pos, sep - pos);
+                pos = (sep == std::string_view::npos) ? relPath.size() : sep + 1;
+                if (seg.empty() || seg == "." || seg == "..") return std::nullopt;
+                for (unsigned char ch : seg) {
+                    if (ch < 0x20 || ch == ':' || ch == '<' || ch == '>' ||
+                        ch == '"' || ch == '|' || ch == '?' || ch == '*') {
+                        return std::nullopt;
+                    }
+                }
+                cleanRel /= std::filesystem::path(std::u8string(seg.begin(), seg.end()));
+            }
+            if (cleanRel.empty()) return std::nullopt;
+
+            std::error_code ec;
+            const auto canonicalRoot = std::filesystem::weakly_canonical(root, ec);
+            if (ec) return std::nullopt;
+            const auto candidate = std::filesystem::weakly_canonical(canonicalRoot / cleanRel, ec);
+            if (ec) return std::nullopt;
+
+            auto rootIt = canonicalRoot.begin();
+            auto candIt = candidate.begin();
+            for (; rootIt != canonicalRoot.end(); ++rootIt, ++candIt) {
+                if (candIt == candidate.end() || *candIt != *rootIt) return std::nullopt;
+            }
+            if (candIt == candidate.end()) return std::nullopt; // must not resolve to root itself
+            return candidate;
+        }
+
+        size_t computeDirectoryBytes(const std::filesystem::path& root) {
+            std::error_code ec;
+            if (!std::filesystem::exists(root, ec)) return 0;
+            size_t total = 0;
+            for (const auto& entry : std::filesystem::recursive_directory_iterator(
+                     root, std::filesystem::directory_options::skip_permission_denied, ec)) {
+                if (entry.is_regular_file(ec)) {
+                    total += static_cast<size_t>(entry.file_size(ec));
+                }
+            }
+            return total;
         }
 
         uint64_t keyHash(const input::Controller& keyboard, std::string_view key) {
@@ -213,8 +289,9 @@ namespace csharp {
                     auto* world = core::Scene::instance();
                     const auto path = text(bytes, size);
                     if (!world || path.empty()) return 0;
-                    const core::Idstring name{std::string(path)};
-                    auto* unit = world->spawnAsset(name, {pos.x, pos.y, pos.z},
+                    // The string overload preserves mount:// URIs and path-based loaders;
+                    // plain legacy names still dispatch through the Idstring loader path.
+                    auto* unit = world->spawnAsset(std::string(path), {pos.x, pos.y, pos.z},
                                                    core::math::Quaternion::identity());
                     if (!unit || unit->isDead()) return 0;
                     return state.expose(unit->shared_from_this());
@@ -303,11 +380,83 @@ namespace csharp {
                     return 0;
                 });
             });
+            add("IsVisibleNative", [](uint64_t handle) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (const auto unit = state.resolve(handle)) return unit->isVisible() ? 1 : 0;
+                    return 0;
+                });
+            });
+            add("SetVisibleNative", [](uint64_t handle, int32_t visible) {
+                nativeCall([&](State& state) {
+                    if (const auto unit = state.resolve(handle)) unit->setVisible(visible != 0);
+                });
+            });
+            add("GetNodeCountNative", [](uint64_t handle) {
+                return nativeCall([&](State& state) -> int32_t {
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return 0;
+                    int32_t count = 0;
+                    auto walk = [&](auto&& self, const SceneNode& node) -> void {
+                        for (const auto& child : node.children()) {
+                            if (!child) continue;
+                            ++count;
+                            self(self, *child);
+                        }
+                    };
+                    walk(walk, *unit);
+                    return count;
+                });
+            });
+            add("GetNodeInfoNative", [](uint64_t handle, int32_t targetIndex,
+                                        int32_t* depthOut, int32_t* visibleOut,
+                                        char* nameOut, int32_t nameCapacity) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (targetIndex < 0) return -1;
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return -1;
+                    int32_t current = 0;
+                    const SceneNode* found = nullptr;
+                    int32_t foundDepth = 0;
+                    auto walk = [&](auto&& self, const SceneNode& node, int32_t depth) -> void {
+                        for (const auto& child : node.children()) {
+                            if (!child || found) continue;
+                            if (current == targetIndex) {
+                                found = child.get();
+                                foundDepth = depth;
+                                return;
+                            }
+                            ++current;
+                            self(self, *child, depth + 1);
+                        }
+                    };
+                    walk(walk, *unit, 0);
+                    if (!found) return -1;
+                    if (depthOut) *depthOut = foundDepth;
+                    if (visibleOut) *visibleOut = found->isVisible() ? 1 : 0;
+                    const std::string name = found->getName().s();
+                    return copyToBuffer(std::span<const char>(name.data(), name.size()),
+                                        nameOut, nameCapacity);
+                });
+            });
             add("SetNodeVisibleNative", [](uint64_t handle, const char* bytes, int32_t size, int32_t visible) {
                 nativeCall([&](State& state) {
                     if (const auto unit = state.resolve(handle)) {
-                        const core::Idstring name{std::string(text(bytes, size))};
-                        if (auto* object = unit->getObject(name)) object->setVisible(visible != 0);
+                        const std::string str(text(bytes, size));
+                        auto* object = unit->getObject(core::Idstring{str});
+                        if (!object && str.size() == 16) {
+                            uint64_t parsed = 0;
+                            bool hexOk = true;
+                            for (const char c : str) {
+                                parsed <<= 4;
+                                if (c >= '0' && c <= '9') parsed |= static_cast<uint64_t>(c - '0');
+                                else if (c >= 'a' && c <= 'f') parsed |= static_cast<uint64_t>(c - 'a' + 10);
+                                else if (c >= 'A' && c <= 'F') parsed |= static_cast<uint64_t>(c - 'A' + 10);
+                                else { hexOk = false; break; }
+                            }
+                            if (hexOk)
+                                object = unit->getObject(core::Idstring(core::math::Hash64::swapBytes(parsed)));
+                        }
+                        if (object) object->setVisible(visible != 0);
                     }
                 });
             });
@@ -326,9 +475,119 @@ namespace csharp {
             });
             add("PlayRedirectNative", [](uint64_t handle, const char* bytes, int32_t size) {
                 return nativeCall([&](State& state) -> int32_t {
-                    if (const auto unit = state.resolve(handle))
-                        return unit->animStateMachine().playRedirect(core::Idstring(std::string(text(bytes, size))).raw_hash()) != 0;
+                    if (const auto unit = state.resolve(handle)) {
+                        const std::string str(text(bytes, size));
+                        if (unit->animStateMachine().playRedirect(core::Idstring(str).raw_hash()) != 0)
+                            return 1;
+                        if (str.size() == 16) {
+                            uint64_t parsed = 0;
+                            bool hexOk = true;
+                            for (const char c : str) {
+                                parsed <<= 4;
+                                if (c >= '0' && c <= '9') parsed |= static_cast<uint64_t>(c - '0');
+                                else if (c >= 'a' && c <= 'f') parsed |= static_cast<uint64_t>(c - 'a' + 10);
+                                else if (c >= 'A' && c <= 'F') parsed |= static_cast<uint64_t>(c - 'A' + 10);
+                                else { hexOk = false; break; }
+                            }
+                            if (hexOk)
+                                return unit->animStateMachine().playRedirect(core::math::Hash64::swapBytes(parsed)) != 0 ? 1 : 0;
+                        }
+                    }
                     return 0;
+                });
+            });
+            add("IsAnimatorEnabledNative", [](uint64_t handle) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (const auto unit = state.resolve(handle))
+                        return unit->animStateMachine().enabled() ? 1 : 0;
+                    return 0;
+                });
+            });
+            add("SetAnimatorEnabledNative", [](uint64_t handle, int32_t enabled) {
+                nativeCall([&](State& state) {
+                    if (const auto unit = state.resolve(handle))
+                        unit->animStateMachine().setEnabled(enabled != 0);
+                });
+            });
+            add("StopAnimatorNative", [](uint64_t handle) {
+                nativeCall([&](State& state) {
+                    if (const auto unit = state.resolve(handle))
+                        unit->animStateMachine().stop();
+                });
+            });
+            add("GetActiveSegmentCountNative", [](uint64_t handle) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (const auto unit = state.resolve(handle))
+                        return static_cast<int32_t>(unit->animStateMachine().activeSegments().size());
+                    return 0;
+                });
+            });
+            add("GetActiveSegmentInfoNative", [](uint64_t handle, int32_t index,
+                                                 uint64_t* stateHashOut, float* elapsedOut,
+                                                 float* speedOut, int32_t* loopingOut,
+                                                 char* segNameOut, int32_t segNameCap,
+                                                 char* stateNameOut, int32_t stateNameCap,
+                                                 int32_t* segSizeOut, int32_t* stateSizeOut) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (index < 0) return 0;
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return 0;
+                    const auto segs = unit->animStateMachine().activeSegments();
+                    if (static_cast<size_t>(index) >= segs.size()) return 0;
+                    const auto& seg = segs[static_cast<size_t>(index)];
+                    if (stateHashOut) *stateHashOut = seg.stateHash;
+                    if (elapsedOut) *elapsedOut = seg.elapsed;
+                    if (speedOut) *speedOut = seg.speed;
+                    if (loopingOut) *loopingOut = seg.looping ? 1 : 0;
+                    const std::string segName = core::Idstring(seg.segmentHash).s();
+                    const std::string stName = seg.stateName.empty()
+                        ? core::Idstring(seg.stateHash).s()
+                        : seg.stateName;
+                    if (segSizeOut) *segSizeOut = copyToBuffer(
+                        std::span<const char>(segName.data(), segName.size()), segNameOut, segNameCap);
+                    if (stateSizeOut) *stateSizeOut = copyToBuffer(
+                        std::span<const char>(stName.data(), stName.size()), stateNameOut, stateNameCap);
+                    return 1;
+                });
+            });
+            add("GetAnimatorGlobalCountNative", [](uint64_t handle) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (const auto unit = state.resolve(handle))
+                        return static_cast<int32_t>(unit->animStateMachine().globalVariables().size());
+                    return 0;
+                });
+            });
+            add("GetAnimatorGlobalInfoNative", [](uint64_t handle, int32_t index,
+                                                  float* valueOut, char* nameOut, int32_t nameCap) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (index < 0) return -1;
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return -1;
+                    const auto globals = unit->animStateMachine().globalVariables();
+                    if (static_cast<size_t>(index) >= globals.size()) return -1;
+                    const auto& [hash, val] = globals[static_cast<size_t>(index)];
+                    if (valueOut) *valueOut = val;
+                    const std::string name = core::Idstring(hash).s();
+                    return copyToBuffer(std::span<const char>(name.data(), name.size()), nameOut, nameCap);
+                });
+            });
+            add("GetAnimatorRedirectCountNative", [](uint64_t handle) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (const auto unit = state.resolve(handle))
+                        return static_cast<int32_t>(unit->animStateMachine().availableRedirects().size());
+                    return 0;
+                });
+            });
+            add("GetAnimatorRedirectNameNative", [](uint64_t handle, int32_t index,
+                                                    char* nameOut, int32_t nameCap) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (index < 0) return -1;
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return -1;
+                    const auto redirects = unit->animStateMachine().availableRedirects();
+                    if (static_cast<size_t>(index) >= redirects.size()) return -1;
+                    const std::string name = core::Idstring(redirects[static_cast<size_t>(index)]).s();
+                    return copyToBuffer(std::span<const char>(name.data(), name.size()), nameOut, nameCap);
                 });
             });
             add("SetVarNative", [](uint64_t handle, const char* bytes, int32_t size, float value) {
@@ -470,6 +729,23 @@ namespace csharp {
                     return copyToBuffer(bytes, output, capacity);
                 });
             });
+            add("ResolveResourceNative", [](const char* path, int32_t pathSize,
+                                            const char* extension, int32_t extensionSize,
+                                            char* output, int32_t capacity) {
+                return nativeCall([&](State&) -> int32_t {
+                    auto* packages = core::manager::PackageManager::instance();
+                    if (!packages) return -1;
+                    auto* mounts = packages->mountManager();
+                    if (!mounts) return -1;
+                    const auto resolved = mounts->resolve(
+                        text(path, pathSize), text(extension, extensionSize), {});
+                    if (!resolved.found()) return 0;
+                    const std::string uri = resolved.identity.canonicalUri();
+                    if (uri.empty()) return 0;
+                    return copyToBuffer(
+                        std::span<const char>(uri.data(), uri.size()), output, capacity);
+                });
+            });
             add("LoadUiDocumentNative", [](const char* bytes, int32_t size) {
                 return nativeCall([&](State& state) -> uint64_t {
 #ifdef PETROL_ENABLE_RMLUI
@@ -536,6 +812,25 @@ namespace csharp {
 #endif
                 });
             });
+            add("SetUiInnerRmlNative", [](uint64_t docId, const char* elementBytes, int32_t elementSize,
+                                          const char* rmlBytes, int32_t rmlSize) {
+                return nativeCall([&](State& state) -> int32_t {
+#ifdef PETROL_ENABLE_RMLUI
+                    auto* host = rmlui::RmlUiHost::active();
+                    if (!host || !state.uiDocuments.contains(docId)) return 0;
+                    return host->setElementInnerRml(docId, std::string(text(elementBytes, elementSize)),
+                                                    std::string(text(rmlBytes, rmlSize))) ? 1 : 0;
+#else
+                    (void)docId;
+                    (void)elementBytes;
+                    (void)elementSize;
+                    (void)rmlBytes;
+                    (void)rmlSize;
+                    (void)state;
+                    return 0;
+#endif
+                });
+            });
             add("SetUiVisibleNative", [](uint64_t docId, const char* elementBytes, int32_t elementSize,
                                          int32_t visible) {
                 return nativeCall([&](State& state) -> int32_t {
@@ -549,6 +844,67 @@ namespace csharp {
                     (void)elementBytes;
                     (void)elementSize;
                     (void)visible;
+                    (void)state;
+                    return 0;
+#endif
+                });
+            });
+            add("SetUiClassNative", [](uint64_t docId, const char* elementBytes, int32_t elementSize,
+                                       const char* classBytes, int32_t classSize, int32_t enabled) {
+                return nativeCall([&](State& state) -> int32_t {
+#ifdef PETROL_ENABLE_RMLUI
+                    auto* host = rmlui::RmlUiHost::active();
+                    if (!host || !state.uiDocuments.contains(docId)) return 0;
+                    return host->setElementClass(docId, std::string(text(elementBytes, elementSize)),
+                                                 std::string(text(classBytes, classSize)),
+                                                 enabled != 0) ? 1 : 0;
+#else
+                    (void)docId;
+                    (void)elementBytes;
+                    (void)elementSize;
+                    (void)classBytes;
+                    (void)classSize;
+                    (void)enabled;
+                    (void)state;
+                    return 0;
+#endif
+                });
+            });
+            add("GetUiValueNative", [](uint64_t docId, const char* elementBytes, int32_t elementSize,
+                                       char* output, int32_t capacity) {
+                return nativeCall([&](State& state) -> int32_t {
+#ifdef PETROL_ENABLE_RMLUI
+                    auto* host = rmlui::RmlUiHost::active();
+                    if (!host || !state.uiDocuments.contains(docId)) return 0;
+                    const std::string value = host->getElementValue(
+                        docId, std::string(text(elementBytes, elementSize)));
+                    return copyToBuffer(std::span<const char>(value.data(), value.size()),
+                                        output, capacity);
+#else
+                    (void)docId;
+                    (void)elementBytes;
+                    (void)elementSize;
+                    (void)output;
+                    (void)capacity;
+                    (void)state;
+                    return 0;
+#endif
+                });
+            });
+            add("SetUiValueNative", [](uint64_t docId, const char* elementBytes, int32_t elementSize,
+                                       const char* valueBytes, int32_t valueSize) {
+                return nativeCall([&](State& state) -> int32_t {
+#ifdef PETROL_ENABLE_RMLUI
+                    auto* host = rmlui::RmlUiHost::active();
+                    if (!host || !state.uiDocuments.contains(docId)) return 0;
+                    return host->setElementValue(docId, std::string(text(elementBytes, elementSize)),
+                                                 std::string(text(valueBytes, valueSize))) ? 1 : 0;
+#else
+                    (void)docId;
+                    (void)elementBytes;
+                    (void)elementSize;
+                    (void)valueBytes;
+                    (void)valueSize;
                     (void)state;
                     return 0;
 #endif
@@ -574,6 +930,18 @@ namespace csharp {
                     (void)token;
                     (void)callback;
                     (void)state;
+                    return 0;
+#endif
+                });
+            });
+            add("OffUiClickNative", [](uint64_t clickId) {
+                return nativeCall([&](State&) -> int32_t {
+#ifdef PETROL_ENABLE_RMLUI
+                    auto* host = rmlui::RmlUiHost::active();
+                    if (!host) return 0;
+                    return host->offClick(clickId) ? 1 : 0;
+#else
+                    (void)clickId;
                     return 0;
 #endif
                 });
@@ -646,13 +1014,95 @@ namespace csharp {
                     if (maxMs) *maxMs = snapshot.frameMaxMs;
                 });
             });
+            add("StorageExistsNative", [](const char* path, int32_t pathSize) {
+                return nativeCall([&](State& state) -> int32_t {
+                    const auto resolved = resolveStoragePath(state.effectiveStorageRoot(), text(path, pathSize));
+                    if (!resolved) return 0;
+                    std::error_code ec;
+                    return std::filesystem::is_regular_file(*resolved, ec) && !ec ? 1 : 0;
+                });
+            });
+            add("StorageReadBytesNative", [](const char* path, int32_t pathSize,
+                                             uint8_t* output, int32_t capacity) {
+                return nativeCall([&](State& state) -> int32_t {
+                    const auto resolved = resolveStoragePath(state.effectiveStorageRoot(), text(path, pathSize));
+                    if (!resolved) return -1;
+                    std::error_code ec;
+                    if (!std::filesystem::is_regular_file(*resolved, ec) || ec) return -1;
+                    const auto sz = std::filesystem::file_size(*resolved, ec);
+                    if (ec || sz > kMaxStorageFileBytes || sz > static_cast<uintmax_t>(std::numeric_limits<int32_t>::max()))
+                        return -1;
+                    const auto count = static_cast<size_t>(sz);
+                    if (output && capacity > 0 && count > 0) {
+                        std::ifstream in(*resolved, std::ios::binary);
+                        if (!in) return -1;
+                        const auto toRead = std::min(count, static_cast<size_t>(capacity));
+                        in.read(reinterpret_cast<char*>(output), static_cast<std::streamsize>(toRead));
+                        if (!in && !in.eof()) return -1;
+                    }
+                    return static_cast<int32_t>(count);
+                });
+            });
+            add("StorageWriteBytesNative", [](const char* path, int32_t pathSize,
+                                              const uint8_t* data, int32_t dataSize) {
+                return nativeCall([&](State& state) -> int32_t {
+                    if (dataSize < 0 || static_cast<size_t>(dataSize) > kMaxStorageFileBytes) return 0;
+                    if (dataSize > 0 && !data) return 0;
+                    const auto root = state.effectiveStorageRoot();
+                    const auto resolved = resolveStoragePath(root, text(path, pathSize));
+                    if (!resolved) return 0;
+
+                    std::error_code ec;
+                    const size_t existingSize = std::filesystem::is_regular_file(*resolved, ec) && !ec
+                        ? static_cast<size_t>(std::filesystem::file_size(*resolved, ec))
+                        : 0;
+                    const size_t currentTotal = computeDirectoryBytes(root);
+                    const size_t projectedTotal = (currentTotal >= existingSize ? currentTotal - existingSize : 0)
+                        + static_cast<size_t>(dataSize);
+                    if (projectedTotal > kMaxStorageTotalBytes) return 0;
+
+                    std::filesystem::create_directories(resolved->parent_path(), ec);
+                    if (ec) return 0;
+
+                    auto tmpPath = *resolved;
+                    tmpPath += ".tmp";
+                    {
+                        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+                        if (!out) return 0;
+                        if (dataSize > 0) {
+                            out.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(dataSize));
+                        }
+                        out.flush();
+                        if (!out) {
+                            std::filesystem::remove(tmpPath, ec);
+                            return 0;
+                        }
+                    }
+                    std::filesystem::rename(tmpPath, *resolved, ec);
+                    if (ec) {
+                        std::filesystem::remove(tmpPath, ec);
+                        return 0;
+                    }
+                    return 1;
+                });
+            });
+            add("StorageDeleteNative", [](const char* path, int32_t pathSize) {
+                return nativeCall([&](State& state) -> int32_t {
+                    const auto resolved = resolveStoragePath(state.effectiveStorageRoot(), text(path, pathSize));
+                    if (!resolved) return 0;
+                    std::error_code ec;
+                    if (!std::filesystem::is_regular_file(*resolved, ec) || ec) return 0;
+                    return std::filesystem::remove(*resolved, ec) && !ec ? 1 : 0;
+                });
+            });
             api.UploadInternalCalls();
         }
 
         std::unique_ptr<ModeContext> load() {
             auto loaded = std::make_unique<ModeContext>(runtime->host);
             if (loaded->context.GetContextId() == -1) throw std::runtime_error("Could not create a Coral load context");
-            auto& api = loaded->context.LoadAssembly(utf8Path(runtimeDirectory / "Petrol.Api.dll"));
+            const auto apiPath = validateManagedAssemblyPath(runtimeDirectory / "Petrol.Api.dll", runtimeDirectory);
+            auto& api = loaded->context.LoadAssembly(utf8Path(apiPath));
             if (api.GetLoadStatus() != Coral::AssemblyLoadStatus::Success)
                 throw std::runtime_error("Could not load Petrol.Api.dll");
             auto& bridge = api.GetLocalType("Petrol.ModeHost");
@@ -685,8 +1135,15 @@ namespace csharp {
             mode.reset();
         }
 
+        std::filesystem::path effectiveStorageRoot() const {
+            if (!storageRoot.empty()) return storageRoot;
+            const std::string stem = assembly.empty() ? "default" : sanitizeStorageId(assembly.stem().string());
+            return runtimeDirectory / "user_data" / stem;
+        }
+
         static thread_local State* active;
         std::filesystem::path runtimeDirectory;
+        std::filesystem::path storageRoot;
         std::filesystem::path assembly;
         std::shared_ptr<CoralRuntime> runtime;
         std::unique_ptr<ModeContext> mode;
@@ -709,9 +1166,13 @@ namespace csharp {
 
     CSharpHost::~CSharpHost() { shutdown(); }
 
+    void CSharpHost::setStorageRoot(std::filesystem::path storageRoot) {
+        m_state->storageRoot = std::move(storageRoot);
+    }
+
     void CSharpHost::start(const std::filesystem::path& assembly) {
         if (m_state->mode) throw std::logic_error("C# mode already started");
-        m_state->assembly = std::filesystem::absolute(assembly);
+        m_state->assembly = validateManagedAssemblyPath(assembly);
         m_state->runtime = acquireCoralRuntime(m_state->runtimeDirectory);
         m_state->mode = m_state->load();
         m_state->invoke("OnStart");

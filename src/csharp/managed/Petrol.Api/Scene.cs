@@ -63,6 +63,8 @@ public static class Scene
     internal static bool IsClearing => s_clearing;
 }
 
+public readonly record struct SceneNodeInfo(string Name, int Depth, bool Visible);
+
 public sealed class GameObject
 {
     private readonly List<Component> _components = new();
@@ -80,8 +82,14 @@ public sealed class GameObject
     public Transform Transform { get; }
     public Animator Animator { get; }
     public int MeshCount => Native.GetMeshCount(Handle);
+    public bool Visible
+    {
+        get => Native.IsVisible(Handle);
+        set => Native.SetVisible(Handle, value);
+    }
     public bool IsAlive => !_detached && Native.IsAlive(Handle);
 
+    public IReadOnlyList<SceneNodeInfo> GetNodes() => Native.GetNodes(Handle);
     public void SetNodeVisible(string nodeName, bool visible) => Native.SetNodeVisible(Handle, nodeName, visible);
 
     public void Destroy()
@@ -142,19 +150,34 @@ public sealed class Transform
     }
 }
 
+public readonly record struct AnimatorSegmentInfo(
+    string SegmentName, string StateName, ulong StateHash, float Elapsed, float Speed, bool Looping);
+
+public readonly record struct AnimatorVarInfo(string Name, float Value);
+
 public sealed class Animator
 {
     private readonly ulong _handle;
     internal Animator(ulong handle) => _handle = handle;
 
+    public bool Enabled
+    {
+        get => Native.IsAnimatorEnabled(_handle);
+        set => Native.SetAnimatorEnabled(_handle, value);
+    }
+
     public bool PlayState(string state) => Native.PlayState(_handle, state);
     public bool PlayState(ulong state) => Native.PlayState(_handle, state);
     public bool PlayRedirect(string redirect) => Native.PlayRedirect(_handle, redirect);
     public bool SetVar(string name, float value) => Native.SetVar(_handle, name, value);
+    public void Stop() => Native.StopAnimator(_handle);
 
     // The animation machine exposes state identifiers as hashes. Pass them to PlayState.
     public IReadOnlyList<ulong> GetStates() => Native.GetStates(_handle);
     public string GetStateName(ulong state) => Native.GetStateName(_handle, state);
+    public IReadOnlyList<AnimatorSegmentInfo> GetActiveSegments() => Native.GetActiveSegments(_handle);
+    public IReadOnlyList<AnimatorVarInfo> GetGlobals() => Native.GetAnimatorGlobals(_handle);
+    public IReadOnlyList<string> GetRedirects() => Native.GetAnimatorRedirects(_handle);
 }
 
 public abstract class Component

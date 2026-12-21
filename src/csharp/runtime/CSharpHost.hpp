@@ -9,6 +9,7 @@ namespace csharp {
         explicit CSharpHost(std::filesystem::path runtimeDirectory);
         ~CSharpHost();
 
+        void setStorageRoot(std::filesystem::path storageRoot);
         void start(const std::filesystem::path& assembly);
         [[nodiscard]] bool reloadAssembly();
         void processReloadRequest();

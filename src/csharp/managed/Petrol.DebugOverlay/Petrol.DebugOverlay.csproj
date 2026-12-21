@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <PetrolTargetFramework Condition="'$(PetrolTargetFramework)' == ''">net8.0</PetrolTargetFramework>
+    <PetrolTargetFramework Condition="'$(PetrolTargetFramework)' == ''">net10.0</PetrolTargetFramework>
     <TargetFramework>$(PetrolTargetFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>

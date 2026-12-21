@@ -2334,4 +2334,67 @@ bool AnimationStateMachine::inState() const {
     return false;
 }
 
+std::vector<AnimationStateMachine::ActiveSegmentSnapshot> AnimationStateMachine::activeSegments() const {
+    std::vector<ActiveSegmentSnapshot> result;
+    result.reserve(m_segmentOrder.size());
+    for (const uint64_t segHash : m_segmentOrder) {
+        const auto segIt = m_segments.find(segHash);
+        if (segIt == m_segments.end() || segIt->second.currentState == 0)
+            continue;
+        const SegmentInstance& seg = segIt->second;
+        ActiveSegmentSnapshot snap;
+        snap.segmentHash = segHash;
+        snap.stateHash = seg.currentState;
+        snap.elapsed = seg.elapsed;
+        if (const auto stIt = m_states.find(seg.currentState); stIt != m_states.end()) {
+            snap.stateName = stIt->second.name;
+            snap.looping = stIt->second.loop;
+            snap.speed = seg.instance ? seg.instance->speed() : evalStateSpeed(stIt->second, &seg);
+        } else if (seg.instance) {
+            snap.speed = seg.instance->speed();
+        }
+        result.push_back(std::move(snap));
+    }
+    return result;
+}
+
+std::vector<std::pair<uint64_t, float>> AnimationStateMachine::globalVariables() const {
+    std::vector<std::pair<uint64_t, float>> result(m_globals.begin(), m_globals.end());
+    std::sort(result.begin(), result.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    return result;
+}
+
+std::vector<uint64_t> AnimationStateMachine::availableRedirects() const {
+    std::vector<uint64_t> result;
+    std::unordered_set<uint64_t> seen;
+    auto addFromState = [&](uint64_t stateHash) {
+        const auto it = m_states.find(stateHash);
+        if (it == m_states.end()) return;
+        for (const auto& [redirectHash, alts] : it->second.transitions) {
+            if (!alts.empty() && seen.insert(redirectHash).second)
+                result.push_back(redirectHash);
+        }
+    };
+    ensureTemplateChains();
+    for (const uint64_t segHash : m_segmentOrder) {
+        const auto segIt = m_segments.find(segHash);
+        if (segIt == m_segments.end() || segIt->second.currentState == 0)
+            continue;
+        const uint64_t cur = segIt->second.currentState;
+        addFromState(cur);
+        if (const auto tc = m_templateChains.find(cur); tc != m_templateChains.end()) {
+            for (const uint64_t tmpl : tc->second)
+                addFromState(tmpl);
+        }
+    }
+    if (m_machineTemplate != 0)
+        addFromState(m_machineTemplate);
+    for (const auto& [redirectHash, target] : m_redirectToState) {
+        if (target != 0 && seen.insert(redirectHash).second)
+            result.push_back(redirectHash);
+    }
+    return result;
+}
+
 } // namespace render

@@ -1,176 +1,170 @@
 <rml>
-  <head>
-    <title>Petrol Debug Overlay</title>
+<head>
+    <title>Debug Overlay</title>
     <style>/*__RCSS__*/</style>
-  </head>
-  <body>
+</head>
+<body>
     <div id="hud">
-      <div id="stats" class="hud-line">FPS --.- | --.-- ms</div>
-      <div id="coords" class="hud-line">Camera X 0.00 Y 0.00 Z 0.00</div>
-      <div id="objects" class="hud-line">Objects 0</div>
-      <div id="hint" class="hud-hint">[F1] Debug UI  [F2] Profiler</div>
+        <div id="stats" class="hud-line">FPS --</div>
+        <div id="coords" class="hud-line">Camera --</div>
+        <div id="objects" class="hud-line">Objects 0</div>
+        <div id="hint" class="hud-hint">[F1] Inspector  [F2] Profiler</div>
     </div>
 
-    <div id="panel">
-      <div class="panel-title">PETROL DEBUG OVERLAY</div>
+    <div id="topbar">
+        <span class="top-brand">PETROL INSPECTOR</span>
+        <span id="top_stats" class="top-stats">FPS -- | Objects 0</span>
+        <span class="top-actions">
+            <span id="tab_hierarchy" class="top-btn active">Hierarchy</span>
+            <span id="tab_inspector" class="top-btn active">Inspector</span>
+            <span id="tab_profiler" class="top-btn">Profiler</span>
+            <span id="tab_mounts" class="top-btn">Mounts</span>
+            <span id="reload_btn" class="top-btn danger">Reload C#</span>
+            <span id="close_btn" class="top-btn">Close (F1)</span>
+        </span>
+    </div>
 
-      <div class="section-title">Mounts</div>
-      <div id="mounts_empty" class="muted">No installed mounts</div>
-      <div id="mount_row_0" class="row">
-        <span id="mount_label_0" class="row-label"></span>
-        <div id="mount_btn_0" class="btn">Enable</div>
-      </div>
-      <div id="mount_row_1" class="row">
-        <span id="mount_label_1" class="row-label"></span>
-        <div id="mount_btn_1" class="btn">Enable</div>
-      </div>
-      <div id="mount_row_2" class="row">
-        <span id="mount_label_2" class="row-label"></span>
-        <div id="mount_btn_2" class="btn">Enable</div>
-      </div>
-      <div id="mount_row_3" class="row">
-        <span id="mount_label_3" class="row-label"></span>
-        <div id="mount_btn_3" class="btn">Enable</div>
-      </div>
-      <div id="mount_row_4" class="row">
-        <span id="mount_label_4" class="row-label"></span>
-        <div id="mount_btn_4" class="btn">Enable</div>
-      </div>
-      <div id="mount_row_5" class="row">
-        <span id="mount_label_5" class="row-label"></span>
-        <div id="mount_btn_5" class="btn">Enable</div>
-      </div>
-      <div id="mount_row_6" class="row">
-        <span id="mount_label_6" class="row-label"></span>
-        <div id="mount_btn_6" class="btn">Enable</div>
-      </div>
-      <div id="mount_row_7" class="row">
-        <span id="mount_label_7" class="row-label"></span>
-        <div id="mount_btn_7" class="btn">Enable</div>
-      </div>
+    <div id="left_dock">
+        <div class="dock-header">
+            <span class="dock-title">Hierarchy</span>
+            <span id="page_info" class="dock-meta">0</span>
+        </div>
 
-      <div class="separator"></div>
+        <div class="search-bar">
+            <input type="text" id="scene_search" class="search-input" value=""/>
+            <span id="search_clear" class="btn-mini">x</span>
+        </div>
 
-      <div class="section-title">Scene Objects</div>
-      <div class="row">
-        <div id="page_prev" class="btn third">Prev</div>
-        <div id="page_next" class="btn third">Next</div>
-        <span id="page_info" class="row-value-small">Page 1/1 (0)</span>
-      </div>
-      <div id="obj_row_0" class="obj-row"><span id="obj_label_0" class="obj-label"></span></div>
-      <div id="obj_row_1" class="obj-row"><span id="obj_label_1" class="obj-label"></span></div>
-      <div id="obj_row_2" class="obj-row"><span id="obj_label_2" class="obj-label"></span></div>
-      <div id="obj_row_3" class="obj-row"><span id="obj_label_3" class="obj-label"></span></div>
-      <div id="obj_row_4" class="obj-row"><span id="obj_label_4" class="obj-label"></span></div>
-      <div id="obj_row_5" class="obj-row"><span id="obj_label_5" class="obj-label"></span></div>
-      <div id="obj_row_6" class="obj-row"><span id="obj_label_6" class="obj-label"></span></div>
-      <div id="obj_row_7" class="obj-row"><span id="obj_label_7" class="obj-label"></span></div>
+        <div class="filter-bar">
+            <span id="filter_all" class="chip active">All</span>
+            <span id="filter_meshes" class="chip">Meshes</span>
+            <span id="filter_animated" class="chip">Anim</span>
+            <span id="nodes_named" class="chip">Named</span>
+            <span class="pager">
+                <span id="page_prev" class="btn-mini">&lt;</span>
+                <span id="page_next" class="btn-mini">&gt;</span>
+            </span>
+        </div>
 
-      <div class="separator"></div>
+        <div id="objects_list" class="dock-scroll"></div>
+    </div>
 
-      <div class="section-title">Selected Object</div>
-      <div class="row">
-        <span class="row-key">Name</span>
-        <span id="object_name" class="row-value-wide">-</span>
-      </div>
-      <div class="row">
-        <span class="row-key">Meshes</span>
-        <span id="object_meshes" class="row-value">0</span>
-      </div>
-      <div class="row">
-        <span class="row-key">Position</span>
-        <span id="object_pos" class="row-value-wide">0.00, 0.00, 0.00</span>
-      </div>
-      <div class="row">
-        <span class="row-key">Rotation</span>
-        <span id="object_rot" class="row-value-wide">0.00, 0.00, 0.00, 1.00</span>
-      </div>
-      <div class="row">
-        <span class="row-key">Animation</span>
-        <span id="object_state" class="row-value-wide">No states</span>
-      </div>
-      <div class="row">
-        <div id="state_prev" class="btn third">Prev State</div>
-        <div id="state_next" class="btn third">Next State</div>
-        <span id="object_states" class="row-value-small">0 states</span>
-      </div>
+    <div id="right_dock">
+        <div class="dock-header">
+            <span class="dock-title">Inspector</span>
+            <span id="object_handle" class="dock-meta">--</span>
+        </div>
 
-      <div class="separator"></div>
-      <div id="reload_btn" class="btn wide">Reload C#</div>
+        <div id="insp_empty" class="empty-note pad">Select an object in Hierarchy.</div>
+
+        <div id="insp_body" class="dock-scroll">
+            <div class="obj-header-card">
+                <div class="obj-title-row">
+                    <span id="act_visible" class="vis-box">V</span>
+                    <span id="object_name" class="insp-obj-name">None</span>
+                </div>
+                <div class="action-bar">
+                    <span id="act_focus" class="btn-sm">Focus Cam</span>
+                    <span id="act_destroy" class="btn-sm danger">Destroy</span>
+                </div>
+            </div>
+
+            <!-- Component: Transform -->
+            <div id="comp_transform" class="comp-card">
+                <div id="hdr_transform" class="comp-header">
+                    <span id="toggle_transform" class="comp-toggle">
+                        <span id="fold_transform" class="fold-arrow">v</span>
+                        <span class="comp-title">Transform</span>
+                    </span>
+                    <span class="inline-actions">
+                        <span id="step_1" class="btn-mini">1</span>
+                        <span id="step_10" class="btn-mini active">10</span>
+                        <span id="step_50" class="btn-mini">50</span>
+                        <span id="step_100" class="btn-mini">100</span>
+                    </span>
+                </div>
+                <div id="body_transform" class="comp-body">
+                    <div class="prop-row"><span class="prop-key">Position</span><span id="object_pos" class="prop-val">0, 0, 0</span></div>
+                    <div class="vec-edit-row">
+                        <span class="axis-lbl axis-x">X</span><input type="text" id="edit_pos_x" class="num-input" value="0"/>
+                        <span class="axis-lbl axis-y">Y</span><input type="text" id="edit_pos_y" class="num-input" value="0"/>
+                        <span class="axis-lbl axis-z">Z</span><input type="text" id="edit_pos_z" class="num-input" value="0"/>
+                        <span id="pos_apply" class="btn-mini active">Set</span>
+                    </div>
+                    <div class="nudge-bar">
+                        <span id="pos_x_m" class="btn-mini">-X</span>
+                        <span id="pos_x_p" class="btn-mini">+X</span>
+                        <span id="pos_y_m" class="btn-mini">-Y</span>
+                        <span id="pos_y_p" class="btn-mini">+Y</span>
+                        <span id="pos_z_m" class="btn-mini">-Z</span>
+                        <span id="pos_z_p" class="btn-mini">+Z</span>
+                    </div>
+                    <div class="prop-row"><span class="prop-key">Rotation</span><span id="object_rot" class="prop-val">0, 0, 0, 1</span></div>
+                </div>
+            </div>
+
+            <!-- Component: Mesh Renderer (only shown when MeshCount > 0) -->
+            <div id="comp_renderer" class="comp-card">
+                <div id="hdr_renderer" class="comp-header">
+                    <span id="toggle_renderer" class="comp-toggle wide">
+                        <span id="fold_renderer" class="fold-arrow">v</span>
+                        <span class="comp-title">Mesh Renderer</span>
+                    </span>
+                </div>
+                <div id="body_renderer" class="comp-body">
+                    <div class="prop-row"><span class="prop-key">Meshes</span><span id="object_meshes" class="prop-val">0</span></div>
+                    <div class="prop-row"><span class="prop-key">Nodes</span><span id="object_nodes_count" class="prop-val">0</span></div>
+                </div>
+            </div>
+
+            <!-- Component: Animator (only shown when animator has states/segments/vars) -->
+            <div id="comp_animator" class="comp-card">
+                <div id="hdr_animator" class="comp-header">
+                    <span id="toggle_animator" class="comp-toggle">
+                        <span id="fold_animator" class="fold-arrow">v</span>
+                        <span id="states_title" class="comp-title">Animator (0)</span>
+                    </span>
+                    <span class="inline-actions">
+                        <span id="anim_toggle" class="btn-mini">Pause</span>
+                        <span id="anim_stop" class="btn-mini">Stop</span>
+                        <span id="state_prev" class="btn-mini">&lt;</span>
+                        <span id="state_next" class="btn-mini">&gt;</span>
+                    </span>
+                </div>
+                <div id="body_animator" class="comp-body">
+                    <div id="anim_segments"></div>
+                    <div class="redirect-bar">
+                        <input type="text" id="anim_redirect" class="redirect-input" value=""/>
+                        <span id="anim_redirect_go" class="btn-mini">Redirect</span>
+                    </div>
+                    <div id="redirects_list" class="chip-wrap"></div>
+                    <div id="vars_title" class="sub-title">Vars (0)</div>
+                    <div id="vars_list"></div>
+                    <div class="sub-title">States</div>
+                    <div id="states_list"></div>
+                </div>
+            </div>
+        </div>
     </div>
 
     <div id="profiler_panel">
-      <div class="panel-title">PROFILER</div>
-      <div id="prof_frame" class="prof-frame">Frame --.-- / --.-- / --.-- ms</div>
-      <div class="prof-row prof-header">
-        <span class="prof-name">Section</span>
-        <span class="prof-values">Last / Avg / Max ms  Calls</span>
-      </div>
-      <div id="prof_row_0" class="prof-row">
-        <span id="prof_name_0" class="prof-name"></span>
-        <span id="prof_values_0" class="prof-values"></span>
-      </div>
-      <div id="prof_row_1" class="prof-row">
-        <span id="prof_name_1" class="prof-name"></span>
-        <span id="prof_values_1" class="prof-values"></span>
-      </div>
-      <div id="prof_row_2" class="prof-row">
-        <span id="prof_name_2" class="prof-name"></span>
-        <span id="prof_values_2" class="prof-values"></span>
-      </div>
-      <div id="prof_row_3" class="prof-row">
-        <span id="prof_name_3" class="prof-name"></span>
-        <span id="prof_values_3" class="prof-values"></span>
-      </div>
-      <div id="prof_row_4" class="prof-row">
-        <span id="prof_name_4" class="prof-name"></span>
-        <span id="prof_values_4" class="prof-values"></span>
-      </div>
-      <div id="prof_row_5" class="prof-row">
-        <span id="prof_name_5" class="prof-name"></span>
-        <span id="prof_values_5" class="prof-values"></span>
-      </div>
-      <div id="prof_row_6" class="prof-row">
-        <span id="prof_name_6" class="prof-name"></span>
-        <span id="prof_values_6" class="prof-values"></span>
-      </div>
-      <div id="prof_row_7" class="prof-row">
-        <span id="prof_name_7" class="prof-name"></span>
-        <span id="prof_values_7" class="prof-values"></span>
-      </div>
-      <div id="prof_row_8" class="prof-row">
-        <span id="prof_name_8" class="prof-name"></span>
-        <span id="prof_values_8" class="prof-values"></span>
-      </div>
-      <div id="prof_row_9" class="prof-row">
-        <span id="prof_name_9" class="prof-name"></span>
-        <span id="prof_values_9" class="prof-values"></span>
-      </div>
-      <div id="prof_row_10" class="prof-row">
-        <span id="prof_name_10" class="prof-name"></span>
-        <span id="prof_values_10" class="prof-values"></span>
-      </div>
-      <div id="prof_row_11" class="prof-row">
-        <span id="prof_name_11" class="prof-name"></span>
-        <span id="prof_values_11" class="prof-values"></span>
-      </div>
-      <div id="prof_row_12" class="prof-row">
-        <span id="prof_name_12" class="prof-name"></span>
-        <span id="prof_values_12" class="prof-values"></span>
-      </div>
-      <div id="prof_row_13" class="prof-row">
-        <span id="prof_name_13" class="prof-name"></span>
-        <span id="prof_values_13" class="prof-values"></span>
-      </div>
-      <div id="prof_row_14" class="prof-row">
-        <span id="prof_name_14" class="prof-name"></span>
-        <span id="prof_values_14" class="prof-values"></span>
-      </div>
-      <div id="prof_row_15" class="prof-row">
-        <span id="prof_name_15" class="prof-name"></span>
-        <span id="prof_values_15" class="prof-values"></span>
-      </div>
-      <div id="prof_more" class="muted">...</div>
+        <div class="dock-header">
+            <span class="dock-title">Profiler (F2)</span>
+            <span id="prof_frame" class="dock-meta">Frame --</span>
+        </div>
+        <div class="prof-header">
+            <span class="prof-col-name">Section</span>
+            <span class="prof-col-vals">Last / Avg / Max ms</span>
+        </div>
+        <div id="prof_list"></div>
+        <div id="prof_more" class="prof-more"></div>
     </div>
-  </body>
+
+    <div id="mounts_panel">
+        <div class="dock-header">
+            <span class="dock-title">Mounted Content</span>
+        </div>
+        <div id="mounts_list"></div>
+    </div>
+</body>
 </rml>

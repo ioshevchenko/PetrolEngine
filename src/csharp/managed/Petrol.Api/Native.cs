@@ -22,6 +22,15 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<ulong, Quat*, void> SetRotationNative;
     private static delegate* unmanaged[Cdecl]<ulong, ulong, int> PlayStateHashNative;
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, int> PlayRedirectNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> IsAnimatorEnabledNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, void> SetAnimatorEnabledNative;
+    private static delegate* unmanaged[Cdecl]<ulong, void> StopAnimatorNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> GetActiveSegmentCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, ulong*, float*, float*, int*, byte*, int, byte*, int, int*, int*, int> GetActiveSegmentInfoNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> GetAnimatorGlobalCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, float*, byte*, int, int> GetAnimatorGlobalInfoNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> GetAnimatorRedirectCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, byte*, int, int> GetAnimatorRedirectNameNative;
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, float, int> SetVarNative;
     private static delegate* unmanaged[Cdecl]<ulong, ulong*, int, int> GetStatesNative;
     private static delegate* unmanaged[Cdecl]<ulong, ulong, byte*, int, int> GetStateNameNative;
@@ -32,6 +41,10 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<ulong, Vec3> GetPositionNative;
     private static delegate* unmanaged[Cdecl]<ulong, Vec3, void> SetPositionNative;
     private static delegate* unmanaged[Cdecl]<ulong, int> GetMeshCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> IsVisibleNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, void> SetVisibleNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> GetNodeCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, int*, int*, byte*, int, int> GetNodeInfoNative;
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, int, void> SetNodeVisibleNative;
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, int> PlayStateNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, int> IsKeyDownNative;
@@ -44,19 +57,35 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<byte*, int, int> DisableMountNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, byte*, int, byte*, int, int> MountHasAssetNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, byte*, int, byte*, int, byte*, int, int> MountReadBytesNative;
+    private static delegate* unmanaged[Cdecl]<byte*, int, byte*, int, byte*, int, int> ResolveResourceNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, ulong> LoadUiDocumentNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, ulong> LoadUiFromStringNative;
     private static delegate* unmanaged[Cdecl]<ulong, void> CloseUiDocumentNative;
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, byte*, int, int> SetUiTextNative;
+    private static delegate* unmanaged[Cdecl]<ulong, byte*, int, byte*, int, int> SetUiInnerRmlNative;
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, int, int> SetUiVisibleNative;
+    private static delegate* unmanaged[Cdecl]<ulong, byte*, int, byte*, int, int, int> SetUiClassNative;
+    private static delegate* unmanaged[Cdecl]<ulong, byte*, int, byte*, int, int> GetUiValueNative;
+    private static delegate* unmanaged[Cdecl]<ulong, byte*, int, byte*, int, int> SetUiValueNative;
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, ulong, delegate* unmanaged[Cdecl]<ulong, void>, ulong> OnUiClickNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> OffUiClickNative;
     private static delegate* unmanaged[Cdecl]<int, void> SetUiInputModeNative;
     private static delegate* unmanaged[Cdecl]<int> GetUiInputModeNative;
     private static delegate* unmanaged[Cdecl]<int> GetProfileSectionCountNative;
     private static delegate* unmanaged[Cdecl]<int, NativeProfileSectionInfo*, byte*, int, byte*, int, int> GetProfileSectionNative;
     private static delegate* unmanaged[Cdecl]<double*, double*, double*, void> GetProfileFrameStatsNative;
+    private static delegate* unmanaged[Cdecl]<byte*, int, int> StorageExistsNative;
+    private static delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> StorageReadBytesNative;
+    private static delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> StorageWriteBytesNative;
+    private static delegate* unmanaged[Cdecl]<byte*, int, int> StorageDeleteNative;
 
-    private static readonly Dictionary<ulong, Action> s_uiClicks = new();
+    private readonly struct UiClickEntry(ulong nativeId, Action callback)
+    {
+        internal readonly ulong NativeId = nativeId;
+        internal readonly Action Callback = callback;
+    }
+
+    private static readonly Dictionary<ulong, UiClickEntry> s_uiClicks = new();
     private static ulong s_nextUiToken;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -84,22 +113,35 @@ internal static unsafe class Native
         RequestQuitNative != null && SetMouseCaptureNative != null &&
         IsAliveNative != null && DestroyNative != null && GetAllHandlesNative != null && GetNameNative != null &&
         GetRotationNative != null && SetRotationNative != null && PlayStateHashNative != null &&
-        PlayRedirectNative != null && SetVarNative != null && GetStatesNative != null &&
+        PlayRedirectNative != null && IsAnimatorEnabledNative != null &&
+        SetAnimatorEnabledNative != null && StopAnimatorNative != null &&
+        GetActiveSegmentCountNative != null && GetActiveSegmentInfoNative != null &&
+        GetAnimatorGlobalCountNative != null && GetAnimatorGlobalInfoNative != null &&
+        GetAnimatorRedirectCountNative != null && GetAnimatorRedirectNameNative != null &&
+        SetVarNative != null && GetStatesNative != null &&
         GetStateNameNative != null &&
         SetCameraTransformNative != null && SetCameraFovNative != null && GetCameraPositionNative != null &&
         GetMouseDeltaNative != null &&
         SpawnNative != null && LoadSceneNative != null &&
         GetPositionNative != null && SetPositionNative != null &&
-        GetMeshCountNative != null && SetNodeVisibleNative != null && PlayStateNative != null &&
+        GetMeshCountNative != null && IsVisibleNative != null && SetVisibleNative != null &&
+        GetNodeCountNative != null && GetNodeInfoNative != null &&
+        SetNodeVisibleNative != null && PlayStateNative != null &&
         IsKeyDownNative != null && IsKeyPressedNative != null &&
         GetMountCountNative != null && GetMountInfoNative != null &&
         IsMountInstalledNative != null && IsMountMountedNative != null &&
         EnableMountNative != null && DisableMountNative != null && MountHasAssetNative != null &&
-        MountReadBytesNative != null && LoadUiDocumentNative != null && LoadUiFromStringNative != null &&
-        CloseUiDocumentNative != null && SetUiTextNative != null && SetUiVisibleNative != null &&
-        OnUiClickNative != null && SetUiInputModeNative != null && GetUiInputModeNative != null &&
+        MountReadBytesNative != null && ResolveResourceNative != null &&
+        LoadUiDocumentNative != null && LoadUiFromStringNative != null &&
+        CloseUiDocumentNative != null && SetUiTextNative != null &&
+        SetUiInnerRmlNative != null && SetUiVisibleNative != null && SetUiClassNative != null &&
+        GetUiValueNative != null && SetUiValueNative != null &&
+        OnUiClickNative != null && OffUiClickNative != null &&
+        SetUiInputModeNative != null && GetUiInputModeNative != null &&
         GetProfileSectionCountNative != null && GetProfileSectionNative != null &&
-        GetProfileFrameStatsNative != null;
+        GetProfileFrameStatsNative != null &&
+        StorageExistsNative != null && StorageReadBytesNative != null &&
+        StorageWriteBytesNative != null && StorageDeleteNative != null;
 
     internal static void Log(string message)
     {
@@ -163,6 +205,40 @@ internal static unsafe class Native
     internal static Vec3 GetPosition(ulong handle) => GetPositionNative(handle);
     internal static void SetPosition(ulong handle, Vec3 pos) => SetPositionNative(handle, pos);
     internal static int GetMeshCount(ulong handle) => GetMeshCountNative(handle);
+    internal static bool IsVisible(ulong handle) => IsVisibleNative(handle) != 0;
+    internal static void SetVisible(ulong handle, bool visible) => SetVisibleNative(handle, visible ? 1 : 0);
+
+    internal static SceneNodeInfo[] GetNodes(ulong handle)
+    {
+        var count = GetNodeCountNative(handle);
+        if (count <= 0)
+            return Array.Empty<SceneNodeInfo>();
+        var nodes = new SceneNodeInfo[count];
+        for (var i = 0; i < count; ++i)
+        {
+            int depth = 0, visible = 0;
+            var size = GetNodeInfoNative(handle, i, &depth, &visible, null, 0);
+            if (size < 0)
+            {
+                nodes[i] = new SceneNodeInfo(string.Empty, 0, false);
+                continue;
+            }
+            string name;
+            if (size == 0)
+            {
+                name = string.Empty;
+            }
+            else
+            {
+                var buffer = new byte[size];
+                fixed (byte* output = buffer)
+                    GetNodeInfoNative(handle, i, &depth, &visible, output, buffer.Length);
+                name = Encoding.UTF8.GetString(buffer);
+            }
+            nodes[i] = new SceneNodeInfo(name, depth, visible != 0);
+        }
+        return nodes;
+    }
 
     internal static void SetNodeVisible(ulong handle, string nodeName, bool visible)
     {
@@ -173,6 +249,76 @@ internal static unsafe class Native
 
     internal static bool PlayState(ulong handle, string state) => QueryObjectUtf8(handle, state, PlayStateNative);
     internal static bool PlayState(ulong handle, ulong state) => PlayStateHashNative(handle, state) != 0;
+
+    internal static bool IsAnimatorEnabled(ulong handle) => IsAnimatorEnabledNative(handle) != 0;
+    internal static void SetAnimatorEnabled(ulong handle, bool enabled) => SetAnimatorEnabledNative(handle, enabled ? 1 : 0);
+    internal static void StopAnimator(ulong handle) => StopAnimatorNative(handle);
+
+    internal static AnimatorSegmentInfo[] GetActiveSegments(ulong handle)
+    {
+        var count = GetActiveSegmentCountNative(handle);
+        if (count <= 0)
+            return Array.Empty<AnimatorSegmentInfo>();
+        var list = new List<AnimatorSegmentInfo>(count);
+        for (var i = 0; i < count; ++i)
+        {
+            ulong stateHash = 0;
+            float elapsed = 0f, speed = 1f;
+            int looping = 0, segSize = 0, stateSize = 0;
+            if (GetActiveSegmentInfoNative(handle, i, &stateHash, &elapsed, &speed, &looping,
+                    null, 0, null, 0, &segSize, &stateSize) == 0)
+                continue;
+            var segBuf = segSize > 0 ? new byte[segSize] : Array.Empty<byte>();
+            var stBuf = stateSize > 0 ? new byte[stateSize] : Array.Empty<byte>();
+            fixed (byte* segPtr = segBuf, stPtr = stBuf)
+            {
+                GetActiveSegmentInfoNative(handle, i, &stateHash, &elapsed, &speed, &looping,
+                    segPtr, segBuf.Length, stPtr, stBuf.Length, &segSize, &stateSize);
+            }
+            list.Add(new AnimatorSegmentInfo(
+                Encoding.UTF8.GetString(segBuf),
+                Encoding.UTF8.GetString(stBuf),
+                stateHash, elapsed, speed, looping != 0));
+        }
+        return list.ToArray();
+    }
+
+    internal static AnimatorVarInfo[] GetAnimatorGlobals(ulong handle)
+    {
+        var count = GetAnimatorGlobalCountNative(handle);
+        if (count <= 0)
+            return Array.Empty<AnimatorVarInfo>();
+        var list = new List<AnimatorVarInfo>(count);
+        for (var i = 0; i < count; ++i)
+        {
+            float value = 0f;
+            var size = GetAnimatorGlobalInfoNative(handle, i, &value, null, 0);
+            if (size < 0) continue;
+            var buf = size > 0 ? new byte[size] : Array.Empty<byte>();
+            fixed (byte* ptr = buf)
+                GetAnimatorGlobalInfoNative(handle, i, &value, ptr, buf.Length);
+            list.Add(new AnimatorVarInfo(Encoding.UTF8.GetString(buf), value));
+        }
+        return list.ToArray();
+    }
+
+    internal static string[] GetAnimatorRedirects(ulong handle)
+    {
+        var count = GetAnimatorRedirectCountNative(handle);
+        if (count <= 0)
+            return Array.Empty<string>();
+        var list = new List<string>(count);
+        for (var i = 0; i < count; ++i)
+        {
+            var size = GetAnimatorRedirectNameNative(handle, i, null, 0);
+            if (size < 0) continue;
+            var buf = size > 0 ? new byte[size] : Array.Empty<byte>();
+            fixed (byte* ptr = buf)
+                GetAnimatorRedirectNameNative(handle, i, ptr, buf.Length);
+            list.Add(Encoding.UTF8.GetString(buf));
+        }
+        return list.ToArray();
+    }
     internal static bool PlayRedirect(ulong handle, string redirect) => QueryObjectUtf8(handle, redirect, PlayRedirectNative);
 
     internal static bool SetVar(ulong handle, string name, float value)
@@ -257,6 +403,25 @@ internal static unsafe class Native
         return bytes;
     }
 
+    internal static string? ResolveResource(string path, string extension)
+    {
+        var pathUtf8 = Encoding.UTF8.GetBytes(path);
+        var extensionUtf8 = Encoding.UTF8.GetBytes(extension);
+        int size;
+        fixed (byte* pathBytes = pathUtf8, extensionBytes = extensionUtf8)
+            size = ResolveResourceNative(pathBytes, pathUtf8.Length, extensionBytes, extensionUtf8.Length,
+                null, 0);
+        if (size <= 0) return null;
+        var bytes = new byte[size];
+        fixed (byte* pathBytes = pathUtf8, extensionBytes = extensionUtf8, output = bytes)
+        {
+            if (ResolveResourceNative(pathBytes, pathUtf8.Length, extensionBytes, extensionUtf8.Length,
+                    output, bytes.Length) < 0)
+                return null;
+        }
+        return Encoding.UTF8.GetString(bytes);
+    }
+
     internal static MountInfo[] ListMounts()
     {
         var mounts = new MountInfo[GetMountCountNative()];
@@ -299,6 +464,14 @@ internal static unsafe class Native
             return SetUiTextNative(handle, idBytes, id.Length, valueBytes, value.Length) != 0;
     }
 
+    internal static bool SetUiInnerRml(ulong handle, string elementId, string rml)
+    {
+        var id = Encoding.UTF8.GetBytes(elementId);
+        var value = Encoding.UTF8.GetBytes(rml);
+        fixed (byte* idBytes = id, valueBytes = value)
+            return SetUiInnerRmlNative(handle, idBytes, id.Length, valueBytes, value.Length) != 0;
+    }
+
     internal static bool SetUiVisible(ulong handle, string elementId, bool visible)
     {
         var id = Encoding.UTF8.GetBytes(elementId);
@@ -306,21 +479,59 @@ internal static unsafe class Native
             return SetUiVisibleNative(handle, idBytes, id.Length, visible ? 1 : 0) != 0;
     }
 
-    internal static ulong RegisterUiClick(ulong handle, string elementId, Action callback)
+    internal static bool SetUiClass(ulong handle, string elementId, string className, bool active)
     {
-        var token = Interlocked.Increment(ref s_nextUiToken);
-        s_uiClicks[token] = callback;
+        var id = Encoding.UTF8.GetBytes(elementId);
+        var cls = Encoding.UTF8.GetBytes(className);
+        fixed (byte* idBytes = id, clsBytes = cls)
+            return SetUiClassNative(handle, idBytes, id.Length, clsBytes, cls.Length, active ? 1 : 0) != 0;
+    }
+
+    internal static string GetUiValue(ulong handle, string elementId)
+    {
         var id = Encoding.UTF8.GetBytes(elementId);
         fixed (byte* idBytes = id)
         {
-            delegate* unmanaged[Cdecl]<ulong, void> invoke = &InvokeUiClick;
-            if (OnUiClickNative(handle, idBytes, id.Length, token, invoke) == 0)
-            {
-                s_uiClicks.Remove(token);
-                return 0;
-            }
+            var size = GetUiValueNative(handle, idBytes, id.Length, null, 0);
+            if (size <= 0)
+                return string.Empty;
+            var buffer = new byte[size];
+            fixed (byte* output = buffer)
+                GetUiValueNative(handle, idBytes, id.Length, output, buffer.Length);
+            return Encoding.UTF8.GetString(buffer);
         }
+    }
+
+    internal static bool SetUiValue(ulong handle, string elementId, string value)
+    {
+        var id = Encoding.UTF8.GetBytes(elementId);
+        var val = Encoding.UTF8.GetBytes(value);
+        fixed (byte* idBytes = id, valBytes = val)
+            return SetUiValueNative(handle, idBytes, id.Length, valBytes, val.Length) != 0;
+    }
+
+    internal static ulong RegisterUiClick(ulong handle, string elementId, Action callback)
+    {
+        var token = Interlocked.Increment(ref s_nextUiToken);
+        var id = Encoding.UTF8.GetBytes(elementId);
+        ulong nativeId;
+        fixed (byte* idBytes = id)
+        {
+            delegate* unmanaged[Cdecl]<ulong, void> invoke = &InvokeUiClick;
+            nativeId = OnUiClickNative(handle, idBytes, id.Length, token, invoke);
+        }
+        if (nativeId == 0)
+            return 0;
+        s_uiClicks[token] = new UiClickEntry(nativeId, callback);
         return token;
+    }
+
+    internal static void UnregisterUiClick(ulong token)
+    {
+        if (token == 0 || !s_uiClicks.Remove(token, out var entry))
+            return;
+        if (OffUiClickNative != null && entry.NativeId != 0)
+            OffUiClickNative(entry.NativeId);
     }
 
     internal static void UnregisterUiClicks(List<ulong> tokens)
@@ -368,13 +579,52 @@ internal static unsafe class Native
         return sections;
     }
 
+    internal static bool StorageExists(string path)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(path);
+        fixed (byte* bytes = utf8)
+            return StorageExistsNative(bytes, utf8.Length) != 0;
+    }
+
+    internal static byte[]? StorageReadBytes(string path)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(path);
+        fixed (byte* pathBytes = utf8)
+        {
+            var size = StorageReadBytesNative(pathBytes, utf8.Length, null, 0);
+            if (size < 0) return null;
+            if (size == 0) return Array.Empty<byte>();
+            var buffer = new byte[size];
+            fixed (byte* output = buffer)
+            {
+                var read = StorageReadBytesNative(pathBytes, utf8.Length, output, buffer.Length);
+                return read < 0 ? null : buffer;
+            }
+        }
+    }
+
+    internal static bool StorageWriteBytes(string path, ReadOnlySpan<byte> data)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(path);
+        fixed (byte* pathBytes = utf8)
+        fixed (byte* dataBytes = data)
+            return StorageWriteBytesNative(pathBytes, utf8.Length, dataBytes, data.Length) != 0;
+    }
+
+    internal static bool StorageDelete(string path)
+    {
+        var utf8 = Encoding.UTF8.GetBytes(path);
+        fixed (byte* bytes = utf8)
+            return StorageDeleteNative(bytes, utf8.Length) != 0;
+    }
+
     [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
     private static void InvokeUiClick(ulong token)
     {
         try
         {
-            if (s_uiClicks.TryGetValue(token, out var callback))
-                callback();
+            if (s_uiClicks.TryGetValue(token, out var entry))
+                entry.Callback();
         }
         catch (Exception error)
         {
