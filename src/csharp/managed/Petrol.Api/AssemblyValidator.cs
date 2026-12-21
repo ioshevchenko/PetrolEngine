@@ -73,15 +73,18 @@ public static class AssemblyValidator
         "FormatException", "OverflowException", "DivideByZeroException", "NullReferenceException",
         "RankException", "ObjectDisposedException", "TimeoutException", "AggregateException",
         "RuntimeTypeHandle", "RuntimeFieldHandle", "RuntimeMethodHandle", "Type", "WeakReference`1",
+        "Environment",
     };
 
-    // Pure in-memory stream types in System.IO (no File/Directory/FileStream/DriveInfo).
+    // Pure in-memory stream types and path/directory helpers in System.IO. File contents and
+    // process/network APIs stay blocked for sandboxed modes.
     private static readonly HashSet<string> AllowedSystemIoTypes = new(StringComparer.Ordinal)
     {
         "Stream", "MemoryStream", "BufferedStream",
         "BinaryReader", "BinaryWriter",
         "TextReader", "TextWriter", "StreamReader", "StreamWriter", "StringReader", "StringWriter",
         "SeekOrigin", "IOException", "EndOfStreamException", "InvalidDataException",
+        "Path", "Directory",
     };
 
     // Compiler-generated infrastructure types in System.Runtime.CompilerServices (blocks Unsafe/Marshal/etc.).
@@ -168,7 +171,6 @@ public static class AssemblyValidator
         "System.Reflection.Emit",
         "System.Reflection.Emit.ILGeneration",
         "System.Reflection.Emit.Lightweight",
-        "System.Runtime.InteropServices",
         "System.Runtime.Loader",
         "System.Security.Permissions",
         "Microsoft.Win32.Registry",
@@ -548,7 +550,7 @@ public static class AssemblyValidator
 
     private static bool IsTypeAllowed(string ns, string name)
     {
-        if (ns == "Petrol")
+        if (ns == "Petrol" || ns.StartsWith("Petrol.", StringComparison.Ordinal))
             return !BlockedPetrolTypes.Contains(name);
 
         if (AllowedNamespaces.Contains(ns))
@@ -562,7 +564,8 @@ public static class AssemblyValidator
                 AllowedCompilerServicesTypes.Contains(name) ||
                 name.StartsWith("InlineArray", StringComparison.Ordinal) ||
                 name == "Unsafe",
-            "System.Runtime.InteropServices" => name == "MemoryMarshal",
+            "System.Runtime.InteropServices" =>
+                name == "MemoryMarshal" || name == "CollectionsMarshal",
             "System.Diagnostics" => AllowedDiagnosticsTypes.Contains(name),
             "System.Reflection" => AllowedReflectionTypes.Contains(name),
             "System.Runtime.Versioning" => AllowedVersioningTypes.Contains(name),

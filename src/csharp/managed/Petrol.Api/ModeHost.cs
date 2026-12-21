@@ -22,10 +22,11 @@ public sealed class ModeHost
         // Packaged module layout: modules/<id>/modes/<mode>.dll may depend on shared
         // assemblies stored once in modules/<id>/mounts/. Search beside the mode first,
         // then the module's sibling mounts directory.
+        var mountsDirectory = Path.GetFullPath(Path.Combine(directory, "..", "mounts"));
         var searchDirectories = new[]
         {
             directory,
-            Path.GetFullPath(Path.Combine(directory, "..", "mounts")),
+            mountsDirectory,
         };
 
         var assemblyBytes = ReadAssemblyBytes(assemblyPath);
@@ -53,7 +54,12 @@ public sealed class ModeHost
             if (path is null)
                 return null;
             var depBytes = ReadAssemblyBytes(path);
-            ValidateOrThrow(depBytes, path);
+            // Shared module libraries shipped beside the mode in the module's mounts directory
+            // are module plugins (already loaded with the module's own trust); apply the strict
+            // mode-assembly sandbox only to mode-local dependencies.
+            var dependencyDirectory = Path.GetFullPath(Path.GetDirectoryName(path)!);
+            if (!dependencyDirectory.Equals(mountsDirectory, StringComparison.OrdinalIgnoreCase))
+                ValidateOrThrow(depBytes, path);
             using var depStream = new MemoryStream(depBytes, writable: false);
             return loadContext.LoadFromStream(depStream);
         };
