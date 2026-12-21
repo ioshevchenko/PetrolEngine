@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PetrolTargetFramework Condition="'$(PetrolTargetFramework)' == ''">net10.0</PetrolTargetFramework>
+    <TargetFramework>$(PetrolTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <!-- Deliberately enables unsafe so the sandbox test fixture exercises pointer rejection. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>CA1822;SYSLIB1054</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Petrol.Api" HintPath="$(PetrolApiPath)" Private="false" />
+  </ItemGroup>
+</Project>

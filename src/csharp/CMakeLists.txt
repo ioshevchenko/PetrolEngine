@@ -1,9 +1,9 @@
 include(FetchContent)
 
-set(PETROL_CSHARP_TARGET_FRAMEWORK "net8.0" CACHE STRING "Target framework for the C# module")
-set_property(CACHE PETROL_CSHARP_TARGET_FRAMEWORK PROPERTY STRINGS net8.0 net9.0)
-if(NOT PETROL_CSHARP_TARGET_FRAMEWORK MATCHES "^net[89]\\.0$")
-    message(FATAL_ERROR "PETROL_CSHARP_TARGET_FRAMEWORK must be net8.0 or net9.0")
+set(PETROL_CSHARP_TARGET_FRAMEWORK "net10.0" CACHE STRING "Target framework for the C# module")
+set_property(CACHE PETROL_CSHARP_TARGET_FRAMEWORK PROPERTY STRINGS net8.0 net9.0 net10.0 net11.0)
+if(NOT PETROL_CSHARP_TARGET_FRAMEWORK MATCHES "^net(8|9|10|11)\\.0$")
+    message(FATAL_ERROR "PETROL_CSHARP_TARGET_FRAMEWORK must be net8.0, net9.0, net10.0, or net11.0")
 endif()
 
 find_program(PETROL_DOTNET dotnet)
@@ -45,9 +45,15 @@ else()
     set(dotnet_rid "linux-${dotnet_arch}")
     set(nethost_file libnethost.a)
 endif()
-string(SUBSTRING "${PETROL_CSHARP_TARGET_FRAMEWORK}" 3 1 dotnet_major)
+string(REGEX REPLACE "^net([0-9]+)\\..*$" "\\1" dotnet_major "${PETROL_CSHARP_TARGET_FRAMEWORK}")
 file(GLOB nethost_libraries
     "${dotnet_root}/packs/Microsoft.NETCore.App.Host.${dotnet_rid}/${dotnet_major}.*/runtimes/${dotnet_rid}/native/${nethost_file}")
+if(NOT nethost_libraries AND UNIX AND NOT APPLE)
+    # Distro-packaged .NET SDKs (Fedora, RHEL, Debian/Ubuntu) use distro-specific RIDs
+    # such as fedora.44-x64 instead of generic linux-x64.
+    file(GLOB nethost_libraries
+        "${dotnet_root}/packs/Microsoft.NETCore.App.Host.*-${dotnet_arch}/${dotnet_major}.*/runtimes/*-${dotnet_arch}/native/${nethost_file}")
+endif()
 if(NOT nethost_libraries)
     message(FATAL_ERROR "Install the .NET ${dotnet_major} SDK host pack for ${dotnet_rid}")
 endif()
@@ -72,18 +78,20 @@ if(WIN32)
 endif()
 
 set(managed_root "${CMAKE_CURRENT_SOURCE_DIR}/managed")
-set(managed_output "${CMAKE_CURRENT_BINARY_DIR}/managed")
+set(coral_output "${CMAKE_CURRENT_BINARY_DIR}/managed/coral")
+set(api_output "${CMAKE_CURRENT_BINARY_DIR}/managed/api")
+set(debug_overlay_output "${CMAKE_CURRENT_BINARY_DIR}/managed/debug-overlay")
 set(coral_project "${coral_source}/Coral.Managed/Coral.Managed-Static.csproj")
 set(api_project "${managed_root}/Petrol.Api/Petrol.Api.csproj")
-set(coral_dll "${managed_output}/Coral.Managed.dll")
-set(coral_config "${managed_output}/Coral.Managed.runtimeconfig.json")
-set(api_dll "${managed_output}/Petrol.Api.dll")
+set(coral_dll "${coral_output}/Coral.Managed.dll")
+set(coral_config "${coral_output}/Coral.Managed.runtimeconfig.json")
+set(api_dll "${api_output}/Petrol.Api.dll")
 file(GLOB_RECURSE coral_managed CONFIGURE_DEPENDS "${coral_source}/Coral.Managed/Source/*.cs")
 file(GLOB api_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.Api/*.cs")
 add_custom_command(
     OUTPUT "${coral_dll}" "${coral_config}"
     COMMAND "${PETROL_DOTNET}" build "${coral_project}" -c Release
-        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/coral-artifacts" -o "${managed_output}"
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/coral-artifacts" -o "${coral_output}"
         "-p:TargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}"
         "-p:TargetFrameworks=${PETROL_CSHARP_TARGET_FRAMEWORK}"
         -p:GenerateRuntimeConfigurationFiles=true
@@ -92,12 +100,12 @@ add_custom_command(
 add_custom_command(
     OUTPUT "${api_dll}"
     COMMAND "${PETROL_DOTNET}" build "${api_project}" -c Release
-        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/api-artifacts" -o "${managed_output}"
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/api-artifacts" -o "${api_output}"
         "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}"
     DEPENDS "${api_project}" ${api_sources} "${CMAKE_CURRENT_LIST_FILE}"
     VERBATIM)
 set(debug_overlay_project "${managed_root}/Petrol.DebugOverlay/Petrol.DebugOverlay.csproj")
-set(debug_overlay_dll "${managed_output}/Petrol.DebugOverlay.dll")
+set(debug_overlay_dll "${debug_overlay_output}/Petrol.DebugOverlay.dll")
 file(GLOB debug_overlay_sources CONFIGURE_DEPENDS
     "${managed_root}/Petrol.DebugOverlay/*.cs"
     "${managed_root}/Petrol.DebugOverlay/*.rml"
@@ -105,7 +113,7 @@ file(GLOB debug_overlay_sources CONFIGURE_DEPENDS
 add_custom_command(
     OUTPUT "${debug_overlay_dll}"
     COMMAND "${PETROL_DOTNET}" build "${debug_overlay_project}" -c Release
-        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/debug-overlay-artifacts" -o "${managed_output}"
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/debug-overlay-artifacts" -o "${debug_overlay_output}"
         "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
     DEPENDS "${debug_overlay_project}" ${debug_overlay_sources} "${api_dll}" "${CMAKE_CURRENT_LIST_FILE}"
     VERBATIM)
@@ -163,3 +171,38 @@ add_custom_command(
 add_custom_target(PetrolEngine.CSharp.TestMount DEPENDS "${test_mount_output}/Petrol.TestMount.dll")
 set_property(TARGET PetrolEngine.CSharp.TestMount PROPERTY PETROL_MANAGED_ASSEMBLY
     "${test_mount_output}/Petrol.TestMount.dll")
+
+set(sandbox_bad_project "${managed_root}/Petrol.SandboxViolations/Petrol.SandboxViolations.csproj")
+set(sandbox_bad_output "${CMAKE_CURRENT_BINARY_DIR}/sandbox-violations")
+file(GLOB sandbox_bad_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.SandboxViolations/*.cs")
+add_custom_command(
+    OUTPUT "${sandbox_bad_output}/Petrol.SandboxViolations.dll"
+    COMMAND "${PETROL_DOTNET}" build "${sandbox_bad_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/sandbox-violations-artifacts" -o "${sandbox_bad_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
+    DEPENDS "${sandbox_bad_project}" ${sandbox_bad_sources} "${api_dll}"
+    VERBATIM)
+add_custom_target(PetrolEngine.CSharp.SandboxViolations ALL
+    DEPENDS "${sandbox_bad_output}/Petrol.SandboxViolations.dll")
+set_property(TARGET PetrolEngine.CSharp.SandboxViolations PROPERTY PETROL_MANAGED_ASSEMBLY
+    "${sandbox_bad_output}/Petrol.SandboxViolations.dll")
+
+set(sandbox_tests_project "${managed_root}/Petrol.SandboxTests/Petrol.SandboxTests.csproj")
+set(sandbox_tests_output "${CMAKE_CURRENT_BINARY_DIR}/sandbox-tests")
+file(GLOB sandbox_tests_sources CONFIGURE_DEPENDS "${managed_root}/Petrol.SandboxTests/*.cs")
+add_custom_command(
+    OUTPUT "${sandbox_tests_output}/Petrol.SandboxTests.dll"
+    COMMAND "${PETROL_DOTNET}" build "${sandbox_tests_project}" -c Release
+        --artifacts-path "${CMAKE_CURRENT_BINARY_DIR}/sandbox-tests-artifacts" -o "${sandbox_tests_output}"
+        "-p:PetrolTargetFramework=${PETROL_CSHARP_TARGET_FRAMEWORK}" "-p:PetrolApiPath=${api_dll}"
+    DEPENDS "${sandbox_tests_project}" ${sandbox_tests_sources} "${api_dll}"
+    VERBATIM)
+add_custom_target(PetrolEngine.CSharp.SandboxTests ALL
+    DEPENDS "${sandbox_tests_output}/Petrol.SandboxTests.dll"
+            PetrolEngine.CSharp.TestMode
+            PetrolEngine.CSharp.DebugOverlay
+            PetrolEngine.CSharp.SandboxViolations)
+set_property(TARGET PetrolEngine.CSharp.SandboxTests PROPERTY PETROL_MANAGED_ASSEMBLY
+    "${sandbox_tests_output}/Petrol.SandboxTests.dll")
+set_property(TARGET PetrolEngine.CSharp.DebugOverlay PROPERTY PETROL_MANAGED_ASSEMBLY
+    "${debug_overlay_dll}")

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PetrolTargetFramework Condition="'$(PetrolTargetFramework)' == ''">net10.0</PetrolTargetFramework>
+    <TargetFramework>$(PetrolTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Petrol.Api" HintPath="$(PetrolApiPath)" Private="true" />
+  </ItemGroup>
+</Project>

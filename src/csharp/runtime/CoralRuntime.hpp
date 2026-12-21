@@ -20,4 +20,11 @@ namespace csharp {
     };
 
     [[nodiscard]] std::shared_ptr<CoralRuntime> acquireCoralRuntime(const std::filesystem::path& directory);
+
+    // Canonicalizes and validates a managed assembly path before passing it to CoreCLR:
+    // verifies it exists, is a regular .dll file, and (when allowedRoot is non-empty)
+    // stays within allowedRoot after resolving symlinks and relative segments.
+    [[nodiscard]] std::filesystem::path validateManagedAssemblyPath(
+        const std::filesystem::path& path,
+        const std::filesystem::path& allowedRoot = {});
 }

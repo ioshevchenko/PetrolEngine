@@ -320,11 +320,21 @@ namespace {
         engine.shutdown();
         output.expect({"[C#] shutdown", "[test] base shutdown"});
     }
+    void testSandboxRejectsMaliciousMode(const fs::path& badAssembly, const fs::path& runtimeDirectory) {
+        csharp::CSharpHost host(runtimeDirectory);
+        bool rejected = false;
+        try {
+            host.start(badAssembly);
+        } catch (const std::exception&) {
+            rejected = true;
+        }
+        require(rejected, "CSharpHost accepted a malicious mode assembly that violates sandbox rules");
+    }
 }
 
 int main(int argc, char* argv[]) {
     try {
-        require(argc == 3, "Expected the test assembly and runtime directory");
+        require(argc >= 3, "Expected the test assembly and runtime directory");
         require(SDL_Init(0), SDL_GetError());
 #ifdef PETROL_ENABLE_RMLUI
         rmlui::RmlUiHost rmlHost;
@@ -336,6 +346,9 @@ int main(int argc, char* argv[]) {
         (void)assetLoader;
         testRuntime(fixture, runtimeDirectory);
         testOverlay(fixture, runtimeDirectory);
+        if (argc >= 4) {
+            testSandboxRejectsMaliciousMode(argv[3], runtimeDirectory);
+        }
         SDL_Quit();
         return 0;
     } catch (const std::exception& error) {
