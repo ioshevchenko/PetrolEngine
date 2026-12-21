@@ -123,6 +123,7 @@ namespace render {
                                             diligentWindow, &m_pSwapChain);
 #elif VULKAN_SUPPORTED
         Diligent::EngineVkCreateInfo EngineCI;
+        EngineCI.DynamicHeapSize = 64u << 20;
         Diligent::IEngineFactoryVk *pFactoryVk = Diligent::GetEngineFactoryVk();
         pFactoryVk->CreateDeviceAndContextsVk(EngineCI, &m_pDevice, &m_pImmediateContext);
         pFactoryVk->CreateSwapChainVk(m_pDevice, m_pImmediateContext, SCDesc, diligentWindow, &m_pSwapChain);

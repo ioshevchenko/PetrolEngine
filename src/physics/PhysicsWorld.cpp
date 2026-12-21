@@ -1172,16 +1172,31 @@ namespace physics {
         uint32_t mask;
     };
 
-    // Per-body reject list for the mover queries: a body is skipped if it is globally
-    // mover-transparent or in this mover's personal ignore set. Rejecting by BodyID pre-lock is
-    // enough — we never need the body's contents to make the decision.
+    // Default query filter: trigger bodies (isTrigger) generate overlap events without blocking
+    // rays, character sweeps or physical depenetration. Distinct from setBodyQueryOnly() bodies,
+    // which are also Jolt sensors (so dynamic bags pass through) yet must still block queries.
+    class NonTriggerBodyFilter final : public JPH::BodyFilter {
+    public:
+        explicit NonTriggerBodyFilter(const std::unordered_set<BodyId>& triggers)
+            : m_triggers(triggers) {}
+        bool ShouldCollide(const JPH::BodyID& id) const override {
+            return m_triggers.empty() || !m_triggers.count(id.GetIndexAndSequenceNumber());
+        }
+    private:
+        const std::unordered_set<BodyId>& m_triggers;
+    };
+
+    // Per-body reject list for the mover queries: a body is skipped if it is a trigger,
+    // globally mover-transparent or in this mover's personal ignore set.
     class MoverBodyFilter final : public JPH::BodyFilter {
     public:
         MoverBodyFilter(const std::unordered_set<BodyId>& transparent,
+                        const std::unordered_set<BodyId>& triggers,
                         const std::vector<BodyId>* ignore)
-            : m_transparent(transparent), m_ignore(ignore) {}
+            : m_transparent(transparent), m_triggers(triggers), m_ignore(ignore) {}
         bool ShouldCollide(const JPH::BodyID& id) const override {
             const BodyId b = id.GetIndexAndSequenceNumber();
+            if (!m_triggers.empty() && m_triggers.count(b)) return false;
             if (!m_transparent.empty() && m_transparent.count(b)) return false;
             if (m_ignore)
                 for (const BodyId i : *m_ignore) if (i == b) return false;
@@ -1189,6 +1204,7 @@ namespace physics {
         }
     private:
         const std::unordered_set<BodyId>& m_transparent;
+        const std::unordered_set<BodyId>& m_triggers;
         const std::vector<BodyId>*        m_ignore;
     };
 
@@ -1208,15 +1224,16 @@ namespace physics {
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         JPH::AllHitCollisionCollector<JPH::CastRayCollector> collector;
         const MaskObjectLayerFilter objFilter(layerMask);
-        const MoverBodyFilter bodyFilter(m_moverTransparent, moverIgnore);
-        // A mover query installs the body filter; a plain query (bullets) leaves it default so
-        // nothing is skipped — a mover-transparent railing still stops a bullet.
+        const NonTriggerBodyFilter nonTriggerFilter(m_triggerBodies);
+        const MoverBodyFilter bodyFilter(m_moverTransparent, m_triggerBodies, moverIgnore);
+        // A mover query installs the mover body filter; a plain query (bullets/traces) skips
+        // only trigger sensors so a mover-transparent railing still stops a bullet.
         if (moverIgnore)
             m_impl->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, objFilter, bodyFilter);
         else if (layerMask == 0xFFFFFFFFu)
-            m_impl->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector);
+            m_impl->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, {}, nonTriggerFilter);
         else
-            m_impl->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, objFilter);
+            m_impl->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, {}, objFilter, nonTriggerFilter);
 
         // Near to far — the traversal order callers assume when they break on the first blocker.
         collector.Sort();
@@ -1269,18 +1286,19 @@ namespace physics {
         // again — the very failure the sphere cast exists to prevent.
         JPH::AllHitCollisionCollector<JPH::CastShapeCollector> collector;
         const MaskObjectLayerFilter objFilter(layerMask);
-        const MoverBodyFilter bodyFilter(m_moverTransparent, moverIgnore);
-        // Same three-way dispatch as raycastAll: a mover query installs the body filter; a plain
-        // query leaves it default so a mover-transparent railing still stops a bullet.
+        const NonTriggerBodyFilter nonTriggerFilter(m_triggerBodies);
+        const MoverBodyFilter bodyFilter(m_moverTransparent, m_triggerBodies, moverIgnore);
+        // Same three-way dispatch as raycastAll: a mover query installs the mover body filter; a plain
+        // query skips only trigger bodies so a mover-transparent railing still stops a bullet.
         if (moverIgnore)
             m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(),
                                                            collector, {}, objFilter, bodyFilter);
         else if (layerMask == 0xFFFFFFFFu)
             m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(),
-                                                           collector);
+                                                           collector, {}, {}, nonTriggerFilter);
         else
             m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(),
-                                                           collector, {}, objFilter);
+                                                           collector, {}, objFilter, nonTriggerFilter);
 
         // Near to far — the traversal order callers assume when they break on the first blocker.
         collector.Sort();
@@ -1340,11 +1358,13 @@ namespace physics {
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
         const MaskObjectLayerFilter objFilter(layerMask);
+        const NonTriggerBodyFilter nonTriggerFilter(m_triggerBodies);
         if (layerMask == 0xFFFFFFFFu)
-            m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector);
+            m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector,
+                                                           {}, {}, nonTriggerFilter);
         else
             m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector,
-                                                           {}, objFilter);
+                                                           {}, objFilter, nonTriggerFilter);
         if (!collector.HadHit()) return out;
 
         const auto& h = collector.mHit;
@@ -1380,18 +1400,20 @@ namespace physics {
         settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
         const MaskObjectLayerFilter objFilter(layerMask);
-        const MoverBodyFilter bodyFilter(m_moverTransparent, moverIgnore);
+        const NonTriggerBodyFilter nonTriggerFilter(m_triggerBodies);
+        const MoverBodyFilter bodyFilter(m_moverTransparent, m_triggerBodies, moverIgnore);
         if (moverIgnore)
             m_impl->system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), xf,
                                                               settings, JPH::RVec3::sZero(), collector,
                                                               {}, objFilter, bodyFilter);
         else if (layerMask == 0xFFFFFFFFu)
             m_impl->system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), xf,
-                                                              settings, JPH::RVec3::sZero(), collector);
+                                                              settings, JPH::RVec3::sZero(), collector,
+                                                              {}, {}, nonTriggerFilter);
         else
             m_impl->system.GetNarrowPhaseQuery().CollideShape(&shape, JPH::Vec3::sReplicate(1.0f), xf,
                                                               settings, JPH::RVec3::sZero(), collector,
-                                                              {}, objFilter);
+                                                              {}, objFilter, nonTriggerFilter);
 
         out.reserve(collector.mHits.size());
         for (const auto& h : collector.mHits) {
@@ -1543,15 +1565,17 @@ namespace physics {
         settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
         const MaskObjectLayerFilter objFilter(layerMask);
-        const MoverBodyFilter bodyFilter(m_moverTransparent, moverIgnore);
+        const NonTriggerBodyFilter nonTriggerFilter(m_triggerBodies);
+        const MoverBodyFilter bodyFilter(m_moverTransparent, m_triggerBodies, moverIgnore);
         if (moverIgnore)
             m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector,
                                                            {}, objFilter, bodyFilter);
         else if (layerMask == 0xFFFFFFFFu)
-            m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector);
+            m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector,
+                                                           {}, {}, nonTriggerFilter);
         else
             m_impl->system.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), collector,
-                                                           {}, objFilter);
+                                                           {}, objFilter, nonTriggerFilter);
         if (!collector.HadHit()) return out;
 
         const auto& h = collector.mHit;
@@ -1574,9 +1598,10 @@ namespace physics {
         JPH::RRayCast ray{ f, dir };
         JPH::RayCastResult res;
         const MaskObjectLayerFilter objFilter(layerMask);
+        const NonTriggerBodyFilter nonTriggerFilter(m_triggerBodies);
         const bool hit = (layerMask == 0xFFFFFFFFu)
-            ? m_impl->system.GetNarrowPhaseQuery().CastRay(ray, res)
-            : m_impl->system.GetNarrowPhaseQuery().CastRay(ray, res, {}, objFilter);
+            ? m_impl->system.GetNarrowPhaseQuery().CastRay(ray, res, {}, {}, nonTriggerFilter)
+            : m_impl->system.GetNarrowPhaseQuery().CastRay(ray, res, {}, objFilter, nonTriggerFilter);
         if (hit) {
             out.hit = true;
             out.fraction = res.mFraction;
