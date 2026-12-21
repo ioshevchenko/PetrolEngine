@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.13)
-
 add_library(${PROJECT_NAME}.Render SHARED
         Manager/EffectManager.cpp
         Manager/EffectManager.hpp
@@ -80,7 +78,7 @@ target_link_libraries(${PROJECT_NAME}.Render
                 # transitively too.
                 PetrolEngine::Diligent
         PRIVATE
-                slang
+                $<BUILD_INTERFACE:slang>
 )
 
 target_include_directories(${PROJECT_NAME}.Render PUBLIC
@@ -94,9 +92,3 @@ target_include_directories(${PROJECT_NAME}.Render PUBLIC
 if(TARGET SlangCopy)
     add_dependencies(${PROJECT_NAME}.Render SlangCopy)
 endif()
-
-install(TARGETS ${PROJECT_NAME}.Render
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}   # Windows DLL
-        LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}   # Linux / macOS
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-)

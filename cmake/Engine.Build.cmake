@@ -1,14 +1,16 @@
 include_guard()
 
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# Optional dedicated artifact root. Without it every Release build configuration writes to
-# <repo>/bin/<arch>/Release, which makes it impossible to tell which build produced an EXE when
-# multiple build dirs coexist. Pass -DPETROL_ARTIFACT_DIR=<dir> for an isolated staging tree.
+# Optional dedicated artifact root for build-tree runtime outputs. Without it every Release build
+# configuration writes to <repo>/bin/<arch>/<CONFIG>. Install destinations stay relative
+# (GNUInstallDirs: bin/, lib/, include/) so `cmake --install --prefix <dir>` is relocatable.
 set(PETROL_ARTIFACT_DIR "" CACHE PATH
         "Override output directory for built binaries and runtime files")
 if(PETROL_ARTIFACT_DIR)
@@ -16,8 +18,6 @@ if(PETROL_ARTIFACT_DIR)
 else()
     set(COMPILE_OUTPUT_FOLDER "${CMAKE_SOURCE_DIR}/bin/${CMAKE_SYSTEM_PROCESSOR}/$<CONFIG>")
 endif()
-set(CMAKE_INSTALL_BINDIR "${COMPILE_OUTPUT_FOLDER}")
-set(CMAKE_INSTALL_LIBDIR "${COMPILE_OUTPUT_FOLDER}")
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${COMPILE_OUTPUT_FOLDER}")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${COMPILE_OUTPUT_FOLDER}")
 set(CMAKE_PDB_OUTPUT_DIRECTORY "${COMPILE_OUTPUT_FOLDER}")

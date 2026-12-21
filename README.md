@@ -82,7 +82,7 @@ Common CLI options:
 - `--list-mounts` — list detected game mounts
 - `--mode <id|path>` — launch a specific game mode by id or manifest path
 - `--module-dir <dir>` — add an extra search directory for dynamic modules
-- `--csharp-overlay <dll>` — attach a C# overlay assembly to the active runtime
+- `--debug-overlay` — enable the built-in debug overlay (`F1` inspector, `F2` profiler)
 - `--language <lang>` — override automatic platform/OS language detection
 
 ## License

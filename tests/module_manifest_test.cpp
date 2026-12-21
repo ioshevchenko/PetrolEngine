@@ -487,9 +487,9 @@ TEST_CASE(module_registry_filters_platforms) {
     auto windows = makeManifest("win", "1.0.0");
     windows.platforms = {"windows"};
     registry.add(windows);
-    auto linux = makeManifest("nix", "1.0.0");
-    linux.platforms = {"linux"};
-    registry.add(linux);
+    auto linuxManifest = makeManifest("nix", "1.0.0");
+    linuxManifest.platforms = {"linux"};
+    registry.add(linuxManifest);
     auto winOnly = makeManifest("winOnly", "1.0.0");
     winOnly.platforms = {"windows"};
     winOnly.depends = {dep("win")};

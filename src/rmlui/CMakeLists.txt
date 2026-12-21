@@ -6,6 +6,7 @@ if(POLICY CMP0135)
 endif()
 
 # Keep RmlUi and FreeType static; the engine links them into PetrolEngine.RmlUi.
+set(_petrol_rmlui_saved_shared "${BUILD_SHARED_LIBS}")
 set(BUILD_SHARED_LIBS OFF)
 
 # Prefer an existing FreeType package/target, otherwise fetch a known-good release.
@@ -48,6 +49,7 @@ FetchContent_Declare(RmlUi
     URL https://codeload.github.com/mikke89/RmlUi/tar.gz/refs/tags/6.3
     URL_HASH SHA256=D977298BB6147610E5984D5DB85DDF284020D655A8713913F6982074F1DBDEDE)
 FetchContent_MakeAvailable(RmlUi)
+set(BUILD_SHARED_LIBS "${_petrol_rmlui_saved_shared}")
 
 add_library(PetrolEngine.RmlUi STATIC
     RmlFileInterface.cpp

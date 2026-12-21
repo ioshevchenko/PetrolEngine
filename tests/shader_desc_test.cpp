@@ -1,6 +1,8 @@
 #include "test_main.hpp"
 
 #include "core/ModuleContext.hpp"
+#include "core/Package/ResourceIdentity.hpp"
+#include "render/DiligentRenderer.hpp"
 #include "render/Mesh.hpp"
 #include "render/Shader/ShaderCache.hpp"
 #include "render/Shader/ShaderDesc.hpp"
@@ -369,4 +371,78 @@ TEST_CASE(shader_resolvers_respect_priority_and_owner_module_removal) {
     CHECK_EQ(out.module, std::string("auto"));
     CHECK_EQ(removeShaderDescResolversForOwner("auto-owner"), size_t(1));
     CHECK(!resolveShaderDescFromResolvers(query, out));
+}
+
+TEST_CASE(material_instance_key_uses_resolved_texture_identity_and_all_parameters) {
+    using core::package::ResourceIdentity;
+    const std::vector<std::pair<std::string, std::string>> textures = {
+        {"diffuse_texture", "materials/brick/wall"},
+    };
+    auto identityFor = [](std::string mount, uint64_t generation) {
+        ResourceIdentity identity;
+        identity.mountId = std::move(mount);
+        identity.generation = generation;
+        identity.path = "materials/brick/wall";
+        identity.pathHash = 0x1111;
+        identity.extHash = 0x2222;
+        return identity;
+    };
+
+    render::MaterialDrawData base;
+    base.shader = "source/lightmapped";
+    base.textures = &textures;
+    const std::vector<std::pair<std::string, ResourceIdentity>> cstrikeSources = {
+        {"diffuse_texture", identityFor("cstrike", 1)},
+    };
+    base.textureSources = &cstrikeSources;
+    const std::string cstrikeKey = render::DiligentRenderer::materialInstanceKeyFor(base);
+    CHECK(!cstrikeKey.empty());
+    CHECK_EQ(cstrikeKey, render::DiligentRenderer::materialInstanceKeyFor(base));
+
+    render::MaterialDrawData otherMount = base;
+    const std::vector<std::pair<std::string, ResourceIdentity>> hl2Sources = {
+        {"diffuse_texture", identityFor("hl2", 1)},
+    };
+    otherMount.textureSources = &hl2Sources;
+    const std::string hl2Key = render::DiligentRenderer::materialInstanceKeyFor(otherMount);
+    CHECK(hl2Key != cstrikeKey);
+
+    // Remount generation changes the key even for the same mount id/path.
+    render::MaterialDrawData remounted = base;
+    const std::vector<std::pair<std::string, ResourceIdentity>> nextGenSources = {
+        {"diffuse_texture", identityFor("cstrike", 2)},
+    };
+    remounted.textureSources = &nextGenSources;
+    CHECK(render::DiligentRenderer::materialInstanceKeyFor(remounted) != cstrikeKey);
+
+    // Existing non-texture parts of the key remain significant.
+    {
+        render::MaterialDrawData changed = base;
+        changed.intensity = 2.0f;
+        CHECK(render::DiligentRenderer::materialInstanceKeyFor(changed) != cstrikeKey);
+    }
+    {
+        render::MaterialDrawData changed = base;
+        changed.alphaRef = 0.25f;
+        CHECK(render::DiligentRenderer::materialInstanceKeyFor(changed) != cstrikeKey);
+    }
+    {
+        render::MaterialDrawData changed = base;
+        CHECK(render::DiligentRenderer::materialInstanceKeyFor(changed, true) != cstrikeKey);
+    }
+    {
+        render::MaterialDrawData changed = base;
+        const std::vector<std::string> flags = {"ALPHA_TEST"};
+        changed.flags = &flags;
+        CHECK(render::DiligentRenderer::materialInstanceKeyFor(changed) != cstrikeKey);
+    }
+    {
+        render::MaterialDrawData changed = base;
+        const std::vector<core::MaterialParamValue> params = {
+            core::MaterialParamValue{.name = "tint", .components = 3,
+                                     .values = {1.f, 2.f, 3.f, 4.f}},
+        };
+        changed.params = &params;
+        CHECK(render::DiligentRenderer::materialInstanceKeyFor(changed) != cstrikeKey);
+    }
 }

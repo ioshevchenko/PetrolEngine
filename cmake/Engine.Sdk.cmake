@@ -14,10 +14,6 @@ include_guard()
 # concrete include directories, compile definitions and link files.
 # ---------------------------------------------------------------------------
 
-if(NOT DEFINED PETROL_SDK_INCLUDE_DIR)
-    set(PETROL_SDK_INCLUDE_DIR "${COMPILE_OUTPUT_FOLDER}/include")
-endif()
-
 set(_petrol_sdk_targets
         PetrolEngine.Core
         PetrolEngine.Engine
@@ -54,33 +50,36 @@ endforeach()
 install(TARGETS ${_petrol_sdk_targets}
         EXPORT PetrolEngineTargets
         RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
-        LIBRARY DESTINATION "${CMAKE_INSTALL_BINDIR}"
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
 )
 
 # ---------------------------------------------------------------------------
-# SDK header staging (PETROL_SDK_INCLUDE_DIR = <artifact dir>/include)
+# SDK header & shader staging (relative to CMAKE_INSTALL_PREFIX)
 # ---------------------------------------------------------------------------
+set(_petrol_sdk_inc "${CMAKE_INSTALL_INCLUDEDIR}")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/src/"
-        DESTINATION "${PETROL_SDK_INCLUDE_DIR}"
+        DESTINATION "${_petrol_sdk_inc}"
         FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/shaders/"
-        DESTINATION "${PETROL_SDK_INCLUDE_DIR}"
+        DESTINATION "${_petrol_sdk_inc}"
         FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
+install(DIRECTORY "${CMAKE_SOURCE_DIR}/shaders/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/shaders")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/third_party/curl/include/"
-        DESTINATION "${PETROL_SDK_INCLUDE_DIR}"
+        DESTINATION "${_petrol_sdk_inc}"
         FILES_MATCHING PATTERN "*.h")
 install(FILES "${CMAKE_SOURCE_DIR}/third_party/pugixml/src/pugixml.hpp"
               "${CMAKE_SOURCE_DIR}/third_party/pugixml/src/pugiconfig.hpp"
-        DESTINATION "${PETROL_SDK_INCLUDE_DIR}")
+        DESTINATION "${_petrol_sdk_inc}")
 install(FILES "${CMAKE_SOURCE_DIR}/third_party/zlib/zlib.h"
               "${CMAKE_BINARY_DIR}/third_party/zlib/zconf.h"
-        DESTINATION "${PETROL_SDK_INCLUDE_DIR}")
+        DESTINATION "${_petrol_sdk_inc}")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/third_party/SDL3/include/"
-        DESTINATION "${PETROL_SDK_INCLUDE_DIR}"
+        DESTINATION "${_petrol_sdk_inc}"
         FILES_MATCHING PATTERN "*.h")
 install(DIRECTORY "${CMAKE_BINARY_DIR}/third_party/SDL3/include-revision/"
-        DESTINATION "${PETROL_SDK_INCLUDE_DIR}"
+        DESTINATION "${_petrol_sdk_inc}"
         FILES_MATCHING PATTERN "*.h")
 
 # Preserve Diligent's relative third_party/DiligentCore/<subdir>/interface layout: its interface
@@ -93,11 +92,11 @@ set(_petrol_diligent_install_include_dirs)
 foreach(_src_dir IN LISTS _petrol_diligent_interface_src_dirs)
     if(IS_DIRECTORY "${_src_dir}")
         file(RELATIVE_PATH _rel_dir "${CMAKE_SOURCE_DIR}/third_party/DiligentCore" "${_src_dir}")
-        set(_dst_dir "${PETROL_SDK_INCLUDE_DIR}/PetrolEngine/diligent/${_rel_dir}")
+        set(_dst_rel "${_petrol_sdk_inc}/PetrolEngine/diligent/${_rel_dir}")
         install(DIRECTORY "${_src_dir}/"
-                DESTINATION "${_dst_dir}"
+                DESTINATION "${_dst_rel}"
                 FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
-        list(APPEND _petrol_diligent_install_include_dirs "${_dst_dir}")
+        list(APPEND _petrol_diligent_install_include_dirs "\${_petrol_sdk_prefix}/${_dst_rel}")
     endif()
 endforeach()
 
@@ -120,8 +119,8 @@ function(_petrol_process_link_item item usage_mode out_use out_link out_raw)
     set(_use)
     set(_link)
     set(_raw)
-    if(item STREQUAL "")
-        # ignore
+    if(item STREQUAL "" OR item MATCHES "^::@")
+        # ignore empty items and CMake internal directory-scope markers (::@(...), ::@)
     elseif(item MATCHES "^\\$<LINK_ONLY:(.*)>$")
         set(_inner "${CMAKE_MATCH_1}")
         _petrol_process_link_item("${_inner}" FALSE _u _l _r)
@@ -365,20 +364,61 @@ function(_petrol_append_wrapper content_var wrapper mode)
         endif()
     endif()
     set(_links)
+    set(_tp_lib_rel "${CMAKE_INSTALL_LIBDIR}/third_party")
     foreach(_lt IN LISTS _link_targets)
         get_target_property(_type "${_lt}" TYPE)
-        if(_type STREQUAL "SHARED" OR _type STREQUAL "MODULE")
-            list(APPEND _links "$<TARGET_LINKER_FILE:${_lt}>")
-        elseif(_type STREQUAL "STATIC")
-            list(APPEND _links "$<TARGET_FILE:${_lt}>")
-        elseif(_type STREQUAL "INTERFACE_LIBRARY")
-            # header-only: no link artifact
+        if(_type STREQUAL "INTERFACE_LIBRARY")
+            continue()
+        endif()
+        if(mode STREQUAL "install")
+            if(_type STREQUAL "STATIC_LIBRARY")
+                set(_lib_expr "$<TARGET_FILE:${_lt}>")
+                set(_lib_name "$<TARGET_FILE_NAME:${_lt}>")
+                set(_lib_dest "${_tp_lib_rel}")
+            elseif(WIN32)
+                set(_lib_expr "$<TARGET_LINKER_FILE:${_lt}>")
+                set(_lib_name "$<TARGET_LINKER_FILE_NAME:${_lt}>")
+                set(_lib_dest "${_tp_lib_rel}")
+            else()
+                set(_lib_expr "$<TARGET_FILE:${_lt}>")
+                set(_lib_name "$<TARGET_FILE_NAME:${_lt}>")
+                set(_lib_dest "${CMAKE_INSTALL_LIBDIR}")
+            endif()
+            if(NOT _lt IN_LIST _petrol_sdk_installed_tp_targets)
+                list(APPEND _petrol_sdk_installed_tp_targets "${_lt}")
+                set(_petrol_sdk_installed_tp_targets "${_petrol_sdk_installed_tp_targets}" PARENT_SCOPE)
+                install(FILES "${_lib_expr}" DESTINATION "${_lib_dest}")
+                if(_type STREQUAL "SHARED_LIBRARY")
+                    if(WIN32)
+                        install(FILES "$<TARGET_FILE:${_lt}>" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+                    else()
+                        install(FILES "$<TARGET_SONAME_FILE:${_lt}>" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+                    endif()
+                endif()
+            endif()
+            list(APPEND _links "\${_petrol_sdk_prefix}/${_lib_dest}/${_lib_name}")
         else()
-            list(APPEND _links "$<TARGET_LINKER_FILE:${_lt}>")
+            if(_type STREQUAL "STATIC_LIBRARY")
+                list(APPEND _links "$<TARGET_FILE:${_lt}>")
+            else()
+                list(APPEND _links "$<TARGET_LINKER_FILE:${_lt}>")
+            endif()
         endif()
     endforeach()
     if(_raw)
-        list(APPEND _links ${_raw})
+        foreach(_r IN LISTS _raw)
+            if(mode STREQUAL "install" AND IS_ABSOLUTE "${_r}" AND EXISTS "${_r}")
+                get_filename_component(_r_name "${_r}" NAME)
+                if(NOT _r IN_LIST _petrol_sdk_installed_tp_raw)
+                    list(APPEND _petrol_sdk_installed_tp_raw "${_r}")
+                    set(_petrol_sdk_installed_tp_raw "${_petrol_sdk_installed_tp_raw}" PARENT_SCOPE)
+                    install(FILES "${_r}" DESTINATION "${_tp_lib_rel}")
+                endif()
+                list(APPEND _links "\${_petrol_sdk_prefix}/${_tp_lib_rel}/${_r_name}")
+            else()
+                list(APPEND _links "${_r}")
+            endif()
+        endforeach()
     endif()
     if(_links)
         list(REMOVE_DUPLICATES _links)
@@ -387,7 +427,7 @@ function(_petrol_append_wrapper content_var wrapper mode)
         if(wrapper STREQUAL "PetrolEngine::Diligent")
             set(_includes "${_petrol_diligent_install_include_dirs}")
         else()
-            set(_includes "${PETROL_SDK_INCLUDE_DIR}")
+            set(_includes "\${_petrol_sdk_prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
         endif()
     endif()
     set(_content "${${content_var}}")
@@ -397,13 +437,21 @@ function(_petrol_append_wrapper content_var wrapper mode)
     string(APPEND _content "if(NOT TARGET ${wrapper})\n  add_library(${wrapper} INTERFACE IMPORTED GLOBAL)\n")
     string(APPEND _content "  set_target_properties(${wrapper} PROPERTIES\n")
     if(NOT "${_includes}" STREQUAL "")
-        string(APPEND _content "    INTERFACE_INCLUDE_DIRECTORIES [==[${_includes}]==]\n")
+        if(mode STREQUAL "install")
+            string(APPEND _content "    INTERFACE_INCLUDE_DIRECTORIES \"${_includes}\"\n")
+        else()
+            string(APPEND _content "    INTERFACE_INCLUDE_DIRECTORIES [==[${_includes}]==]\n")
+        endif()
     endif()
     if(NOT "${_defs}" STREQUAL "")
         string(APPEND _content "    INTERFACE_COMPILE_DEFINITIONS \"\${_petrol_sdk_defs}\"\n")
     endif()
     if(NOT "${_links}" STREQUAL "")
-        string(APPEND _content "    INTERFACE_LINK_LIBRARIES [==[${_links}]==]\n")
+        if(mode STREQUAL "install")
+            string(APPEND _content "    INTERFACE_LINK_LIBRARIES \"${_links}\"\n")
+        else()
+            string(APPEND _content "    INTERFACE_LINK_LIBRARIES [==[${_links}]==]\n")
+        endif()
     endif()
     string(APPEND _content "  )\nendif()\n\n")
     set(${content_var} "${_content}" PARENT_SCOPE)
@@ -411,6 +459,8 @@ endfunction()
 
 function(_petrol_generate_dependency_file output mode)
     set(_content "include_guard()\n\n")
+    set(_petrol_sdk_installed_tp_targets)
+    set(_petrol_sdk_installed_tp_raw)
     if(TARGET SDL3::SDL3)
         _petrol_append_wrapper(_content "PetrolEngine::SDL3" "${mode}" SDL3::SDL3)
     endif()
@@ -431,15 +481,24 @@ endfunction()
 # ---------------------------------------------------------------------------
 # Build-tree package: <build>/PetrolEngineConfig.cmake and lib/cmake/PetrolEngine
 # ---------------------------------------------------------------------------
+include(CMakePackageConfigHelpers)
+
 set(_petrol_build_cmake_dir "${CMAKE_BINARY_DIR}/lib/cmake/PetrolEngine")
 file(MAKE_DIRECTORY "${_petrol_build_cmake_dir}")
 
-configure_file("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineConfig.cmake.in"
-        "${CMAKE_BINARY_DIR}/PetrolEngineConfig.cmake" @ONLY)
-configure_file("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineConfig.cmake.in"
-        "${_petrol_build_cmake_dir}/PetrolEngineConfig.cmake" @ONLY)
+set(PETROL_SDK_IS_INSTALL_TREE FALSE)
+set(PETROL_BUILD_BIN_DIR "${COMPILE_OUTPUT_FOLDER}")
+configure_package_config_file(
+        "${CMAKE_CURRENT_LIST_DIR}/PetrolEngineConfig.cmake.in"
+        "${CMAKE_BINARY_DIR}/PetrolEngineConfig.cmake"
+        INSTALL_DESTINATION "${CMAKE_BINARY_DIR}"
+        NO_SET_AND_CHECK_MACRO)
+configure_package_config_file(
+        "${CMAKE_CURRENT_LIST_DIR}/PetrolEngineConfig.cmake.in"
+        "${_petrol_build_cmake_dir}/PetrolEngineConfig.cmake"
+        INSTALL_DESTINATION "${_petrol_build_cmake_dir}"
+        NO_SET_AND_CHECK_MACRO)
 
-include(CMakePackageConfigHelpers)
 write_basic_package_version_file(
         "${CMAKE_BINARY_DIR}/PetrolEngineConfigVersion.cmake"
         VERSION "${PROJECT_VERSION}"
@@ -447,8 +506,18 @@ write_basic_package_version_file(
 configure_file("${CMAKE_BINARY_DIR}/PetrolEngineConfigVersion.cmake"
         "${_petrol_build_cmake_dir}/PetrolEngineConfigVersion.cmake" COPYONLY)
 
+configure_file("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineModuleHelpers.cmake"
+        "${CMAKE_BINARY_DIR}/PetrolEngineModuleHelpers.cmake" COPYONLY)
+configure_file("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineModuleHelpers.cmake"
+        "${_petrol_build_cmake_dir}/PetrolEngineModuleHelpers.cmake" COPYONLY)
+
 export(EXPORT PetrolEngineTargets NAMESPACE PetrolEngine::
         FILE "${CMAKE_BINARY_DIR}/PetrolEngineTargets.cmake")
+configure_file("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineModuleHelpers.cmake"
+        "${CMAKE_BINARY_DIR}/PetrolEngineModuleHelpers.cmake" COPYONLY)
+configure_file("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineModuleHelpers.cmake"
+        "${_petrol_build_cmake_dir}/PetrolEngineModuleHelpers.cmake" COPYONLY)
+
 export(EXPORT PetrolEngineTargets NAMESPACE PetrolEngine::
         FILE "${_petrol_build_cmake_dir}/PetrolEngineTargets.cmake")
 
@@ -456,13 +525,18 @@ _petrol_generate_dependency_file("${CMAKE_BINARY_DIR}/PetrolEngineDependencies-$
 _petrol_generate_dependency_file("${_petrol_build_cmake_dir}/PetrolEngineDependencies-$<CONFIG>.cmake" build)
 
 # ---------------------------------------------------------------------------
-# Install-tree package
+# Install-tree package (relocatable under CMAKE_INSTALL_PREFIX)
 # ---------------------------------------------------------------------------
 set(_petrol_install_cmake_dir "${CMAKE_INSTALL_LIBDIR}/cmake/PetrolEngine")
 set(_petrol_install_staging "${CMAKE_BINARY_DIR}/cmake-install")
 file(MAKE_DIRECTORY "${_petrol_install_staging}")
-configure_file("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineConfig.cmake.in"
-        "${_petrol_install_staging}/PetrolEngineConfig.cmake" @ONLY)
+
+set(PETROL_SDK_IS_INSTALL_TREE TRUE)
+configure_package_config_file(
+        "${CMAKE_CURRENT_LIST_DIR}/PetrolEngineConfig.cmake.in"
+        "${_petrol_install_staging}/PetrolEngineConfig.cmake"
+        INSTALL_DESTINATION "${_petrol_install_cmake_dir}"
+        PATH_VARS CMAKE_INSTALL_BINDIR CMAKE_INSTALL_LIBDIR CMAKE_INSTALL_INCLUDEDIR)
 configure_file("${CMAKE_BINARY_DIR}/PetrolEngineConfigVersion.cmake"
         "${_petrol_install_staging}/PetrolEngineConfigVersion.cmake" COPYONLY)
 _petrol_generate_dependency_file("${_petrol_install_staging}/PetrolEngineDependencies-$<CONFIG>.cmake" install)
@@ -474,6 +548,7 @@ install(EXPORT PetrolEngineTargets
 install(FILES
         "${_petrol_install_staging}/PetrolEngineConfig.cmake"
         "${_petrol_install_staging}/PetrolEngineConfigVersion.cmake"
+        "${CMAKE_CURRENT_LIST_DIR}/PetrolEngineModuleHelpers.cmake"
         DESTINATION "${_petrol_install_cmake_dir}")
 install(DIRECTORY "${_petrol_install_staging}/"
         DESTINATION "${_petrol_install_cmake_dir}"

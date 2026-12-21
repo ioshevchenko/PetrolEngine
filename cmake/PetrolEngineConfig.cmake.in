@@ -1,5 +1,35 @@
 include_guard()
 
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+if(UNIX AND NOT APPLE)
+    find_dependency(Threads)
+    find_dependency(OpenGL)
+    find_dependency(X11)
+endif()
+
+if(@PETROL_SDK_IS_INSTALL_TREE@)
+    set(_petrol_sdk_prefix "${PACKAGE_PREFIX_DIR}")
+    set(PETROL_SDK_PREFIX "${_petrol_sdk_prefix}")
+    set(PETROL_SDK_BIN_DIR "@PACKAGE_CMAKE_INSTALL_BINDIR@")
+    set(PETROL_SDK_LIB_DIR "@PACKAGE_CMAKE_INSTALL_LIBDIR@")
+    set(PETROL_SDK_INCLUDE_DIR "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
+else()
+    set(_petrol_sdk_prefix "@CMAKE_BINARY_DIR@")
+    set(PETROL_SDK_PREFIX "@CMAKE_BINARY_DIR@")
+    set(PETROL_SDK_BIN_DIR "@PETROL_BUILD_BIN_DIR@")
+    set(PETROL_SDK_LIB_DIR "@CMAKE_BINARY_DIR@")
+    set(PETROL_SDK_INCLUDE_DIR "@CMAKE_SOURCE_DIR@/src")
+endif()
+
+if(EXISTS "${PETROL_SDK_BIN_DIR}/Petrol.Api.dll")
+    set(PETROL_API_DLL "${PETROL_SDK_BIN_DIR}/Petrol.Api.dll")
+endif()
+if(NOT "@PETROL_CSHARP_TARGET_FRAMEWORK@" STREQUAL "")
+    set(PETROL_CSHARP_TARGET_FRAMEWORK "@PETROL_CSHARP_TARGET_FRAMEWORK@")
+endif()
+
 # Choose the dependency wrapper definitions matching the consumer configuration.
 set(_petrol_engine_config "${CMAKE_BUILD_TYPE}")
 if(NOT _petrol_engine_config)
@@ -17,5 +47,7 @@ if(NOT EXISTS "${_petrol_engine_deps}")
 endif()
 include("${_petrol_engine_deps}")
 include("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/PetrolEngineModuleHelpers.cmake")
 
+check_required_components(PetrolEngine)
 set(PetrolEngine_FOUND TRUE)

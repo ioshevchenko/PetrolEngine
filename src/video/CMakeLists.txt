@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.13)
-
 add_library(${PROJECT_NAME}.Video SHARED
         VideoDecoder.cpp
         VideoDecoder.hpp
@@ -22,7 +20,19 @@ if(DEFINED FFMPEG_ROOT AND NOT "${FFMPEG_ROOT}" STREQUAL "")
 elseif(DEFINED ENV{FFMPEG_ROOT} AND NOT "$ENV{FFMPEG_ROOT}" STREQUAL "")
     set(_ffmpeg_root "$ENV{FFMPEG_ROOT}")
 elseif(EXISTS "${CMAKE_SOURCE_DIR}/third_party/ffmpeg/include")
-    set(_ffmpeg_root "${CMAKE_SOURCE_DIR}/third_party/ffmpeg")
+    # Only use a local third_party/ffmpeg/ drop if its libraries match the target OS
+    # (prevents a Windows third_party/ffmpeg/ drop from shadowing Linux pkg-config in WSL).
+    if(WIN32)
+        file(GLOB _ffmpeg_local_libs "${CMAKE_SOURCE_DIR}/third_party/ffmpeg/lib/*avcodec*.lib")
+    else()
+        file(GLOB _ffmpeg_local_libs
+                "${CMAKE_SOURCE_DIR}/third_party/ffmpeg/lib/libavcodec.so*"
+                "${CMAKE_SOURCE_DIR}/third_party/ffmpeg/lib/libavcodec.dylib"
+                "${CMAKE_SOURCE_DIR}/third_party/ffmpeg/lib/libavcodec.a")
+    endif()
+    if(_ffmpeg_local_libs)
+        set(_ffmpeg_root "${CMAKE_SOURCE_DIR}/third_party/ffmpeg")
+    endif()
 endif()
 
 if(_ffmpeg_root)
@@ -102,12 +112,6 @@ target_link_libraries(${PROJECT_NAME}.Video PRIVATE
         ${SWSCALE_LIBRARY}
 )
 
-install(TARGETS ${PROJECT_NAME}.Video
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}   # Windows DLL
-        LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}   # Linux / macOS
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-)
-
 if(WIN32)
     if(NOT _ffmpeg_root OR NOT EXISTS "${_ffmpeg_root}/bin")
         message(FATAL_ERROR
@@ -121,7 +125,7 @@ if(WIN32)
             "No FFmpeg runtime DLLs found in ${_ffmpeg_root}/bin.\n"
             "Expected avcodec-*.dll, avformat-*.dll, avutil-*.dll, swscale-*.dll and swresample-*.dll.")
     endif()
-    add_custom_target(FFmpegCopy_${CMAKE_BUILD_TYPE} ALL
+    add_custom_target(FFmpegCopy ALL
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${FFMPEG_RUNTIME_DLLS}
@@ -129,5 +133,6 @@ if(WIN32)
             COMMENT "Copying FFmpeg runtime DLLs from ${_ffmpeg_root}/bin to ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
             VERBATIM
     )
-    add_dependencies(${PROJECT_NAME}.Video FFmpegCopy_${CMAKE_BUILD_TYPE})
+    add_dependencies(${PROJECT_NAME}.Video FFmpegCopy)
+    install(FILES ${FFMPEG_RUNTIME_DLLS} DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()

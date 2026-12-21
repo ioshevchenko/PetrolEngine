@@ -129,8 +129,16 @@ namespace network::rpc {
 #else
             socklen_t fromLen = sizeof from;
 #endif
+#ifdef _WIN32
+            constexpr int recvFlags = 0;
+#else
+            // On POSIX, recvfrom silently truncates oversize datagrams unless MSG_TRUNC is set,
+            // in which case it returns the real datagram length so we can drop it like WSAEMSGSIZE.
+            constexpr int recvFlags = MSG_TRUNC;
+#endif
             const auto n = ::recvfrom(asSocket(m_socket), reinterpret_cast<char*>(buffer.data()),
-                                      static_cast<int>(buffer.size()), 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
+                                      static_cast<int>(buffer.size()), recvFlags,
+                                      reinterpret_cast<sockaddr*>(&from), &fromLen);
             if (n < 0) {
                 const int e = up::lastError();
                 if (up::isWouldBlock(e)) break;
@@ -138,6 +146,10 @@ namespace network::rpc {
                 if (up::isConnReset(e)) continue; // original closes the peer; the OS does not say which one
                 m_nativeError = e;
                 break;
+            }
+            if (static_cast<size_t>(n) > buffer.size()) {
+                ++m_droppedOversize;
+                continue;
             }
             const IPv4Endpoint source{ntohl(from.sin_addr.s_addr), ntohs(from.sin_port)};
             const uint64_t token = source.token();

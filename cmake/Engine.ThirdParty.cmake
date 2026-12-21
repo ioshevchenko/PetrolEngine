@@ -35,8 +35,12 @@ endif()
 
 set(_petrol_diligent_public_targets
         Diligent-GraphicsEngineD3D11-static
+        Diligent-GraphicsEngineVk-static
+        Diligent-GraphicsEngineOpenGL-static
         Diligent-Common
         Diligent-Win32Platform
+        Diligent-LinuxPlatform
+        Diligent-ApplePlatform
         Diligent-BasicPlatform
         Diligent-Primitives
         Diligent-BuildSettings

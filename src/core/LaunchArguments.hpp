@@ -1,6 +1,7 @@
 #ifndef PETROLENGINE_LAUNCHARGUMENTS_HPP
 #define PETROLENGINE_LAUNCHARGUMENTS_HPP
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>

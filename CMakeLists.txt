@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.23)
 project(PetrolEngine VERSION 1.0.0)
 
 # Export the compilation database and mirror it into the source root so clangd finds it
@@ -26,25 +26,14 @@ else()
     set(PLATFORM "unknown")
 endif()
 
-string(TOLOWER "${CMAKE_BUILD_TYPE}" BUILD_TYPE_LOWER)
-
-# Set default build type to Release if not specified
-if(NOT CMAKE_BUILD_TYPE)
-    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Choose the type of build." FORCE)
-endif()
-
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
     set(DEBUG_CONSOLE ON)
 endif()
 
 include(Engine.Build)
 
-# Root of the exported C++ module SDK include tree (headers are staged here by `cmake --install`).
-set(PETROL_SDK_INCLUDE_DIR "${COMPILE_OUTPUT_FOLDER}/include")
-# INSTALL_INTERFACE include directories must not be absolute (CMake rejects paths inside the
-# build tree); express the SDK include root relative to the install prefix instead.
-file(RELATIVE_PATH PETROL_SDK_INCLUDE_INSTALL_DIR
-        "${CMAKE_INSTALL_PREFIX}" "${PETROL_SDK_INCLUDE_DIR}")
+# INSTALL_INTERFACE include root relative to CMAKE_INSTALL_PREFIX (keeps exported SDK relocatable).
+set(PETROL_SDK_INCLUDE_INSTALL_DIR "${CMAKE_INSTALL_INCLUDEDIR}")
 
 # Base subsystems (src/csharp, src/rmlui) stay ON by default; turn them OFF for minimal/headless builds.
 option(PETROL_ENABLE_CSHARP "Build base C# runtime (src/csharp) via Coral" ON)

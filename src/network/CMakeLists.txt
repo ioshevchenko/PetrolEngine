@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.13)
-
 add_library(${PROJECT_NAME}.Network SHARED
         IRequestHandler.hpp
         CurlRequestHandler.cpp
@@ -17,12 +15,6 @@ add_library(${PROJECT_NAME}.Network SHARED
         UdpP2PTransport.cpp
         UdpP2PTransport.hpp
         UdpSocketPlatform.hpp
-)
-
-install(TARGETS ${PROJECT_NAME}.Network
-        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}   # Windows DLL
-        LIBRARY DESTINATION ${CMAKE_INSTALL_BINDIR}   # Linux / macOS
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 
 target_link_libraries(${PROJECT_NAME}.Network PRIVATE

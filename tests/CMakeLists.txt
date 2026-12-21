@@ -205,10 +205,11 @@ if(PETROL_ENABLE_CSHARP)
         target_link_libraries(PetrolEngine.CSharpTests PRIVATE PetrolEngine.RmlUi)
         target_compile_definitions(PetrolEngine.CSharpTests PRIVATE PETROL_ENABLE_RMLUI)
     endif()
-    add_dependencies(PetrolEngine.CSharpTests PetrolEngine.CSharp.TestMode)
+    add_dependencies(PetrolEngine.CSharpTests PetrolEngine.CSharp.TestMode PetrolEngine.CSharp.SandboxViolations)
     get_target_property(csharp_test_assembly PetrolEngine.CSharp.TestMode PETROL_MANAGED_ASSEMBLY)
+    get_target_property(csharp_sandbox_bad_assembly PetrolEngine.CSharp.SandboxViolations PETROL_MANAGED_ASSEMBLY)
     add_test(NAME csharp_runtime COMMAND PetrolEngine.CSharpTests
-        "${csharp_test_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>")
+        "${csharp_test_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>" "${csharp_sandbox_bad_assembly}")
 
     add_executable(PetrolEngine.CSharpMountTests csharp_mount_test.cpp)
     target_compile_features(PetrolEngine.CSharpMountTests PRIVATE cxx_std_20)
@@ -217,6 +218,11 @@ if(PETROL_ENABLE_CSHARP)
     get_target_property(csharp_mount_assembly PetrolEngine.CSharp.TestMount PETROL_MANAGED_ASSEMBLY)
     add_test(NAME csharp_mount COMMAND PetrolEngine.CSharpMountTests
         "${csharp_mount_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>")
+
+    get_target_property(csharp_debug_overlay_assembly PetrolEngine.CSharp.DebugOverlay PETROL_MANAGED_ASSEMBLY)
+    get_target_property(csharp_sandbox_tests_assembly PetrolEngine.CSharp.SandboxTests PETROL_MANAGED_ASSEMBLY)
+    add_test(NAME csharp_sandbox COMMAND "${PETROL_DOTNET}" "${csharp_sandbox_tests_assembly}"
+        "${csharp_test_assembly}" "${csharp_debug_overlay_assembly}" "${csharp_sandbox_bad_assembly}")
 endif()
 
 add_executable(PetrolEngine.GameMountTests test_main.cpp gamemounts_test.cpp)

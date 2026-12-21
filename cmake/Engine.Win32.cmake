@@ -1,9 +1,6 @@
 include_guard()
 
-set(CURL_DISABLE_INSTALL ON)
-set(CURL_DISABLE_HTTP_AUTH ON)
 set(CURL_USE_SCHANNEL ON)
-set(CURL_USE_LIBPSL OFF CACHE BOOL "Use libpsl" FORCE)
 
 if(CMAKE_GENERATOR MATCHES "Ninja")
     get_filename_component(RC_DIR "${CMAKE_RC_COMPILER}" DIRECTORY)

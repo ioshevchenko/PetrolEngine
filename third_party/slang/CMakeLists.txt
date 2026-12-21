@@ -23,21 +23,40 @@ if(NOT EXISTS "${SLANG_ROOT}/include/slang.h")
         "into ${CMAKE_CURRENT_SOURCE_DIR}/ so that include/slang.h exists.")
 endif()
 
+set_target_properties(slang PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${SLANG_ROOT}/include"
+)
+
 if(WIN32)
     set_target_properties(slang PROPERTIES
-            IMPORTED_LOCATION "${SLANG_ROOT}/bin/slang.dll"
-            IMPORTED_IMPLIB   "${SLANG_ROOT}/lib/slang.lib"
-            INTERFACE_INCLUDE_DIRECTORIES "${SLANG_ROOT}/include"
+        IMPORTED_LOCATION "${SLANG_ROOT}/bin/slang.dll"
+        IMPORTED_IMPLIB   "${SLANG_ROOT}/lib/slang.lib"
     )
 
+    set(_slang_runtime_dlls
+        "${SLANG_ROOT}/bin/slang.dll"
+        "${SLANG_ROOT}/bin/slang-rt.dll"
+        "${SLANG_ROOT}/bin/slang-compiler.dll"
+    )
     add_custom_target(SlangCopy ALL
         COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${SLANG_ROOT}/bin/slang.dll"
-            "${SLANG_ROOT}/bin/slang-rt.dll"
-            "${SLANG_ROOT}/bin/slang-compiler.dll"
+            ${_slang_runtime_dlls}
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
         COMMENT "Copying Slang DLLs"
         VERBATIM
     )
+    install(FILES ${_slang_runtime_dlls} DESTINATION "${CMAKE_INSTALL_BINDIR}")
+elseif(APPLE)
+    set_target_properties(slang PROPERTIES
+        IMPORTED_LOCATION "${SLANG_ROOT}/lib/libslang.dylib"
+    )
+else()
+    set_target_properties(slang PROPERTIES
+        IMPORTED_LOCATION "${SLANG_ROOT}/lib/libslang.so"
+    )
+    file(GLOB _slang_linux_libs "${SLANG_ROOT}/lib/libslang*.so*")
+    if(_slang_linux_libs)
+        install(FILES ${_slang_linux_libs} DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    endif()
 endif()

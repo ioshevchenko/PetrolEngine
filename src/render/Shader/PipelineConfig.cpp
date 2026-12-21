@@ -1,6 +1,7 @@
 #include "PipelineConfig.hpp"
 
 #include <cstdio>
+#include <cstring>
 #include <pugixml.hpp>
 
 namespace render::shader {
