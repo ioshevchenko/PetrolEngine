@@ -133,6 +133,39 @@ public static class Scene
         EngineLateUpdate(dt);
     }
 
+    // Sensor enter/exit events routed from PhysicsWorld::step through ManagedSceneRuntime.
+    internal static void EngineTrigger(int triggerBody, int otherBody, int entered)
+    {
+        if (s_clearing) return;
+        var triggerHandle = Native.ResolveBodyHandle(unchecked((uint)triggerBody));
+        if (triggerHandle == 0) return;
+        var otherHandle = Native.ResolveBodyHandle(unchecked((uint)otherBody));
+        if (otherHandle == 0) return;
+        var trigger = Wrap(triggerHandle);
+        var other = Wrap(otherHandle);
+        if (!trigger.IsAlive || !other.IsAlive) return;
+        if (trigger.SceneInstance is { IsAlive: false }) return;
+        if (other.SceneInstance is { IsAlive: false }) return;
+        trigger.InvokeTriggerListeners(other, entered != 0);
+    }
+
+    // Neutral interaction query: raycast through the physics scene, resolve the hit GameObject
+    // and invoke its first IInteractable component. Explicit interfaces only — no reflection.
+    public static bool TryInteract(Vec3 origin, Vec3 direction, float maxDistance,
+        GameObject? activator = null)
+    {
+        if (s_clearing) return false;
+        var hit = Physics.Raycast(origin, direction, maxDistance);
+        if (hit is null) return false;
+        var target = hit.Value.GameObject;
+        if (target is null || !target.IsAlive) return false;
+        if (target.SceneInstance is { IsAlive: false }) return false;
+        var interactable = target.GetComponent<IInteractable>();
+        if (interactable is null) return false;
+        Component.Invoke(() => interactable.Interact(activator));
+        return true;
+    }
+
     internal static void EngineResetSession()
     {
         DestroyAllInstances();
@@ -216,7 +249,32 @@ public sealed class GameObject
         return component;
     }
 
-    public T? GetComponent<T>() where T : Component => _components.OfType<T>().FirstOrDefault();
+    // Unconstrained so callers can also query explicit interfaces such as IInteractable and
+    // ITriggerListener without reflection.
+    public T? GetComponent<T>() => _components.OfType<T>().FirstOrDefault();
+
+    public IReadOnlyList<T> GetComponents<T>() => _components.OfType<T>().ToArray();
+
+    public void MoveKinematic(Vec3 targetPosition, Quat targetRotation, float dt) =>
+        Native.MoveKinematic(Handle, targetPosition, targetRotation, dt);
+
+    internal void InvokeTriggerListeners(GameObject other, bool entered)
+    {
+        if (_detached || !IsAlive) return;
+        foreach (var component in _components.ToArray())
+        {
+            if (component is not ITriggerListener listener) continue;
+            if (component.GameObject is not null && !component.GameObject.IsAlive) continue;
+            if (component.SceneInstance is { IsAlive: false }) continue;
+            Component.Invoke(() =>
+            {
+                if (entered)
+                    listener.OnTriggerEnter(other);
+                else
+                    listener.OnTriggerExit(other);
+            });
+        }
+    }
 
     internal void AttachSceneComponent(Component component)
     {
@@ -271,6 +329,9 @@ public sealed class Transform
         get => Native.GetRotation(_handle);
         set => Native.SetRotation(_handle, value);
     }
+
+    public void MoveKinematic(Vec3 targetPosition, Quat targetRotation, float dt) =>
+        Native.MoveKinematic(_handle, targetPosition, targetRotation, dt);
 }
 
 public readonly record struct AnimatorSegmentInfo(

@@ -1095,6 +1095,7 @@ public sealed class SceneColliderBuilder
     public bool NoCollision { get; set; }
     public bool Keyframed { get; set; }
     public bool EditorOnly { get; set; }
+    public bool IsTrigger { get; set; }
     public bool CollidesWithMover { get; set; } = true;
     public List<ulong> RayTypes { get; } = new();
     public List<ulong> RemovedRayTypes { get; } = new();
@@ -1186,6 +1187,7 @@ public sealed class SceneColliderBuilder
             NoCollision,
             Keyframed,
             EditorOnly,
+            IsTrigger,
             CollidesWithMover,
             RayTypes.ToArray(),
             RemovedRayTypes.ToArray(),
@@ -1708,6 +1710,8 @@ public sealed class SceneBuilder
             writer.Write(collider.CollisionScriptQuietTime);
             writer.Write(collider.WindCoefficient);
             writer.Write(collider.WaterDensity);
+            if (collider.IsTrigger)
+                writer.Write(ResourceWire.ColliderTriggerTag);
             writer.Write((uint)collider.Shapes.Length);
             foreach (var shape in collider.Shapes)
             {
@@ -2031,6 +2035,7 @@ internal readonly record struct ColliderSnapshot(
     bool NoCollision,
     bool Keyframed,
     bool EditorOnly,
+    bool IsTrigger,
     bool CollidesWithMover,
     ulong[] RayTypes,
     ulong[] RemovedRayTypes,
@@ -2130,6 +2135,7 @@ internal static class ResourceWire
     internal static readonly byte[] GeometryExtensionTag2 = { (byte)'G', (byte)'E', (byte)'X', (byte)'2' };
     internal static readonly byte[] RenderAtomsTag = { (byte)'R', (byte)'A', (byte)'T', (byte)'1' };
     internal static readonly byte[] ColliderGeometryTag = { (byte)'C', (byte)'G', (byte)'E', (byte)'1' };
+    internal static readonly byte[] ColliderTriggerTag = { (byte)'T', (byte)'R', (byte)'G', (byte)'1' };
     internal static readonly byte[] EntityExtensionTag = { (byte)'E', (byte)'N', (byte)'X', (byte)'1' };
 
     internal static void ValidateRenderAtoms(IReadOnlyList<SceneRenderAtom> atoms, int materialSlots,

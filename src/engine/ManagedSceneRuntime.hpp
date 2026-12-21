@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 namespace core {
     // Process-wide seam between the engine frame loop and the managed scene runtime
     // (SceneInstance components + Schedule timers). The C# runtime module installs these
@@ -14,6 +16,8 @@ namespace core {
         void (*frameFallback)(void*, float) = nullptr;
         void (*resetSession)(void*) = nullptr;
         void (*shutdown)(void*) = nullptr;
+        // Sensor enter/exit events drained right after PhysicsWorld::step().
+        void (*triggerEvent)(void*, uint32_t, uint32_t, bool) = nullptr;
     };
 
     class ManagedSceneRuntimeRegistry {
@@ -55,6 +59,12 @@ namespace core {
 
         void shutdown() {
             if (m_hooks.shutdown) m_hooks.shutdown(m_hooks.context);
+        }
+
+        [[nodiscard]] bool hasTriggerSink() const { return m_hooks.triggerEvent != nullptr; }
+        void dispatchTriggerEvent(uint32_t triggerBody, uint32_t otherBody, bool entered) {
+            if (m_hooks.triggerEvent)
+                m_hooks.triggerEvent(m_hooks.context, triggerBody, otherBody, entered);
         }
 
     private:

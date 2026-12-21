@@ -44,6 +44,37 @@ public sealed class ControllerComponent : Component
     }
 }
 
+public sealed class TriggerProbeComponent : Component, ITriggerListener
+{
+    public int Enters { get; private set; }
+    public int Exits { get; private set; }
+    public GameObject? LastOther { get; private set; }
+
+    public void OnTriggerEnter(GameObject other)
+    {
+        Enters++;
+        LastOther = other;
+    }
+
+    public void OnTriggerExit(GameObject other)
+    {
+        Exits++;
+        LastOther = other;
+    }
+}
+
+public sealed class InteractableProbeComponent : Component, IInteractable
+{
+    public int InteractCount { get; private set; }
+    public GameObject? LastActivator { get; private set; }
+
+    public void Interact(GameObject? activator)
+    {
+        InteractCount++;
+        LastActivator = activator;
+    }
+}
+
 public sealed class SceneTestMode : GameMode
 {
     private const string ScenePath = "mount://scene-fixture/built/button_door";
@@ -57,10 +88,22 @@ public sealed class SceneTestMode : GameMode
     private SceneInstance? _a;
     private SceneInstance? _b;
     private SceneInstance? _c;
+    private SceneInstance? _physics;
     private ButtonComponent? _buttonB;
     private DoorComponent? _doorA;
     private DoorComponent? _doorB;
     private DoorComponent? _doorC;
+    private GameObject? _physicsFloor;
+    private GameObject? _staticBox;
+    private GameObject? _kinematicDoor;
+    private GameObject? _triggerZone;
+    private GameObject? _triggerMover;
+    private GameObject? _interactButton;
+    private TriggerProbeComponent? _triggerProbe;
+    private InteractableProbeComponent? _interactable;
+    private int _physicsWait;
+    private int _destroyEnters;
+    private int _destroyExits;
 
     public override void OnStart()
     {
@@ -78,6 +121,8 @@ public sealed class SceneTestMode : GameMode
             component.Delay = reader.GetFloat("delay");
             component.Offset = reader.GetVec3("offset");
         });
+        ComponentRegistry.Register<TriggerProbeComponent>("test.trigger_listener");
+        ComponentRegistry.Register<InteractableProbeComponent>("test.interactable");
         Engine.Log("scene test mode start");
     }
 
@@ -142,26 +187,166 @@ public sealed class SceneTestMode : GameMode
             }
             Check(_doorC!.OpenCount == 0, "test4 delayed timer fired after Destroy");
             Engine.Log("scene test4 pass");
-            RepeatReloadPhase();
-            if (!_done) Engine.Log("scene test5 pass");
-            Check(ComponentRegistry.IsRegistered("test.mount_component"),
-                "mount component registration missing before Unmount");
-            if (Mounts.Disable("scene-fixture"))
-            {
-                Check(!ComponentRegistry.IsRegistered("test.mount_component"),
-                    "mount component registration survived Unmount");
-                Engine.Log("scene unmount pass");
-            }
-            else
-            {
-                Engine.Log("FAIL: could not disable scene-fixture mount");
-            }
-            _done = true;
-            Engine.Log("scene tests passed");
+            BeginPhysicsSuite();
+            return;
+        case 10:
+            if (++_physicsWait < 3) return;
+            Check(_triggerProbe!.Enters == 1, $"trigger enter count {_triggerProbe.Enters}");
+            Check(_triggerProbe.Exits == 0, $"trigger exit count {_triggerProbe.Exits}");
+            Check(_triggerProbe.LastOther == _triggerMover, "trigger enter reported wrong object");
+            _triggerMover!.MoveKinematic(new Vec3(0f, -400f, 50f), Quat.Identity, 0.1f);
+            _phase = 11;
+            _physicsWait = 0;
+            return;
+        case 11:
+            if (++_physicsWait < 4) return;
+            Check(_triggerProbe!.Enters == 1, $"trigger enter fired again: {_triggerProbe.Enters}");
+            Check(_triggerProbe.Exits == 1, $"trigger exit count {_triggerProbe.Exits}");
+            Check(_triggerProbe.LastOther == _triggerMover, "trigger exit reported wrong object");
+            _triggerMover!.MoveKinematic(new Vec3(0f, -200f, 50f), Quat.Identity, 0.1f);
+            _phase = 12;
+            _physicsWait = 0;
+            return;
+        case 12:
+            if (++_physicsWait < 3) return;
+            Check(_triggerProbe!.Enters == 2, $"second trigger enter count {_triggerProbe.Enters}");
+            _destroyEnters = _triggerProbe.Enters;
+            _destroyExits = _triggerProbe.Exits;
+            _physics!.Destroy();
+            Check(!_physics.IsAlive, "physics instance still alive after Destroy");
+            _phase = 13;
+            _physicsWait = 0;
+            return;
+        case 13:
+            if (++_physicsWait < 4) return;
+            Check(_triggerProbe!.Enters == _destroyEnters,
+                "trigger enter fired after SceneInstance.Destroy");
+            Check(_triggerProbe.Exits == _destroyExits,
+                "trigger exit fired after SceneInstance.Destroy");
+            Engine.Log("scene physics pass");
+            _physics = null;
+            FinishSuite();
             return;
         default:
             return;
         }
+    }
+
+    private static bool Near(Vec3 a, Vec3 b, float eps = 0.05f) =>
+        MathF.Abs(a.X - b.X) <= eps && MathF.Abs(a.Y - b.Y) <= eps &&
+        MathF.Abs(a.Z - b.Z) <= eps;
+
+    private void BeginPhysicsSuite()
+    {
+        _physics = Scene.Instantiate("mount://scene-fixture/built/physics_lab");
+        Check(_physics is not null, "physics Instantiate returned null");
+        if (_physics is null) { FinishSuite(); return; }
+        Check(_physics.Objects.Count == 6, $"expected six physics objects, got {_physics.Objects.Count}");
+        _physicsFloor = _physics.FindByLocalId(1);
+        _staticBox = _physics.FindByLocalId(2);
+        _kinematicDoor = _physics.FindByLocalId(3);
+        _triggerZone = _physics.FindByLocalId(4);
+        _triggerMover = _physics.FindByLocalId(5);
+        _interactButton = _physics.FindByLocalId(6);
+        _triggerProbe = _triggerZone?.GetComponent<TriggerProbeComponent>();
+        _interactable = _interactButton?.GetComponent<InteractableProbeComponent>();
+        Check(_physicsFloor is not null && _staticBox is not null && _kinematicDoor is not null &&
+              _triggerZone is not null && _triggerMover is not null && _interactButton is not null,
+            "physics entities missing");
+        Check(_triggerProbe is not null && _interactable is not null,
+            "physics components missing");
+        if (_physicsFloor is null || _staticBox is null || _kinematicDoor is null ||
+            _triggerZone is null || _triggerMover is null || _interactButton is null ||
+            _triggerProbe is null || _interactable is null)
+        {
+            FinishSuite();
+            return;
+        }
+
+        var hitStatic = Physics.Raycast(new Vec3(100f, -200f, 50f), new Vec3(0f, 1f, 0f), 500f);
+        Check(hitStatic is not null, "static raycast missed");
+        if (hitStatic is { } staticHit)
+        {
+            Check(staticHit.GameObject == _staticBox, "static raycast hit wrong GameObject");
+            Check(Near(staticHit.Point, new Vec3(100f, -25f, 50f)),
+                $"static raycast point {staticHit.Point}");
+            Check(Near(staticHit.Normal, new Vec3(0f, -1f, 0f)),
+                $"static raycast normal {staticHit.Normal}");
+            Check(MathF.Abs(staticHit.Distance - 175f) <= 0.05f,
+                $"static raycast distance {staticHit.Distance}");
+            Check(staticHit.BodyId != 0, "static raycast returned an invalid body id");
+        }
+
+        var hitKinematic = Physics.Raycast(new Vec3(0f, 0f, 50f), new Vec3(0f, 1f, 0f), 500f);
+        Check(hitKinematic is not null && hitKinematic.Value.GameObject == _kinematicDoor,
+            "kinematic raycast missed the door");
+        if (hitKinematic is { } kinematicHit)
+        {
+            Check(Near(kinematicHit.Point, new Vec3(0f, 70f, 50f)),
+                $"kinematic raycast point {kinematicHit.Point}");
+            Check(MathF.Abs(kinematicHit.Distance - 70f) <= 0.05f,
+                $"kinematic raycast distance {kinematicHit.Distance}");
+        }
+        Check(Physics.Raycast(new Vec3(500f, 500f, 500f), new Vec3(0f, 0f, 1f), 100f) is null,
+            "miss raycast returned a hit");
+
+        var inside = Physics.OverlapBox(new Vec3(100f, 0f, 50f), new Vec3(30f, 30f, 30f), Quat.Identity);
+        Check(inside.Contains(_staticBox), "OverlapBox missed the static box inside");
+        Check(inside.Count == inside.Distinct().Count(), "OverlapBox returned duplicate objects");
+        var outside = Physics.OverlapBox(new Vec3(300f, 0f, 50f), new Vec3(10f, 10f, 10f), Quat.Identity);
+        Check(!outside.Contains(_staticBox), "OverlapBox found the outside box");
+        Check(outside.Count == 0, $"OverlapBox outside count was {outside.Count}");
+
+        Check(Scene.TryInteract(new Vec3(0f, 200f, 50f), new Vec3(0f, 1f, 0f), 200f, _physicsFloor),
+            "TryInteract failed to hit the button");
+        Check(_interactable.InteractCount == 1, "IInteractable.Interact was not invoked");
+        Check(_interactable.LastActivator == _physicsFloor, "Interact activator mismatch");
+        Check(!Scene.TryInteract(new Vec3(500f, 500f, 500f), new Vec3(0f, 0f, 1f), 10f, _physicsFloor),
+            "TryInteract succeeded on a miss");
+        Check(_interactable.InteractCount == 1, "Interact fired on a miss");
+
+        var doorBefore = Physics.Raycast(new Vec3(0f, 0f, 50f), new Vec3(0f, 1f, 0f), 300f);
+        Check(doorBefore is not null && doorBefore.Value.GameObject == _kinematicDoor,
+            "door raycast did not hit before MoveKinematic");
+        var newDoorPosition = new Vec3(250f, 100f, 50f);
+        _kinematicDoor.MoveKinematic(newDoorPosition, Quat.Identity, 0.1f);
+        Check(Near(_kinematicDoor.Transform.Position, newDoorPosition),
+            "MoveKinematic did not update the GameObject transform");
+        var doorOld = Physics.Raycast(new Vec3(0f, 0f, 50f), new Vec3(0f, 1f, 0f), 300f);
+        Check(doorOld is null || doorOld.Value.GameObject != _kinematicDoor,
+            "MoveKinematic left the collider at the old position");
+        var doorNew = Physics.Raycast(new Vec3(250f, 0f, 50f), new Vec3(0f, 1f, 0f), 300f);
+        Check(doorNew is not null && doorNew.Value.GameObject == _kinematicDoor,
+            "MoveKinematic did not move the collider to the new position");
+        if (doorNew is { } movedHit)
+        {
+            Check(Near(movedHit.Point, new Vec3(250f, 70f, 50f)),
+                $"moved door raycast point {movedHit.Point}");
+        }
+
+        _triggerMover.MoveKinematic(new Vec3(0f, -200f, 50f), Quat.Identity, 0.1f);
+        _phase = 10;
+        _physicsWait = 0;
+    }
+
+    private void FinishSuite()
+    {
+        RepeatReloadPhase();
+        if (!_done) Engine.Log("scene test5 pass");
+        Check(ComponentRegistry.IsRegistered("test.mount_component"),
+            "mount component registration missing before Unmount");
+        if (Mounts.Disable("scene-fixture"))
+        {
+            Check(!ComponentRegistry.IsRegistered("test.mount_component"),
+                "mount component registration survived Unmount");
+            Engine.Log("scene unmount pass");
+        }
+        else
+        {
+            Engine.Log("FAIL: could not disable scene-fixture mount");
+        }
+        _done = true;
+        Engine.Log("scene tests passed");
     }
 
     private void SetupPhase()

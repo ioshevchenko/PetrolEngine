@@ -32,6 +32,7 @@
 #include "render/LightIntensityTable.hpp"
 #include "render/MaterialVariables.hpp"
 #include "physics/PhysicsWorld.hpp"
+#include "engine/ManagedSceneRuntime.hpp"
 #include "render/Manager/TextureCache.hpp"
 
 namespace core {
@@ -829,7 +830,7 @@ namespace core {
                         switch (shape->shape) {
                             case SceneAssetColliderShape::Box:
                                 bodyId = phys.createBox(shape->halfExtents, shapePos, shapeRot,
-                                                        motion, layer);
+                                                        motion, layer, collider.isTrigger);
                                 break;
                             case SceneAssetColliderShape::Sphere: {
                                 const float radius = shape->radius > 0.f
@@ -837,12 +838,14 @@ namespace core {
                                                          : std::max(shape->halfExtents.x,
                                                                     std::max(shape->halfExtents.y,
                                                                              shape->halfExtents.z));
-                                bodyId = phys.createSphere(radius, shapePos, shapeRot, motion, layer);
+                                bodyId = phys.createSphere(radius, shapePos, shapeRot, motion, layer,
+                                                           collider.isTrigger);
                                 break;
                             }
                             case SceneAssetColliderShape::Capsule:
                                 bodyId = phys.createCapsule(shape->radius, shape->halfHeight,
-                                                            shapePos, shapeRot, motion, layer);
+                                                            shapePos, shapeRot, motion, layer,
+                                                            collider.isTrigger);
                                 break;
                             case SceneAssetColliderShape::TriangleMesh:
                             case SceneAssetColliderShape::ConvexHull: {
@@ -883,11 +886,12 @@ namespace core {
                                     if (shape->shape == SceneAssetColliderShape::ConvexHull) {
                                         bodyId = phys.createConvexHullBody(
                                             verts.data(), geom->positions.size(),
-                                            basePos, baseRot, motion, layer);
+                                            basePos, baseRot, motion, layer, collider.isTrigger);
                                     } else {
                                         bodyId = phys.createMeshBody(
                                             verts.data(), geom->positions.size(),
-                                            indices.data(), indices.size(), basePos, baseRot, layer);
+                                            indices.data(), indices.size(), basePos, baseRot, layer,
+                                            collider.isTrigger);
                                     }
                                     if (bodyId != physics::INVALID_BODY) meshShapeCreated = true;
                                     if (Scene::collisionDebugEnabled() && m_renderer &&
@@ -927,7 +931,8 @@ namespace core {
                                     bodyId = phys.createBox({std::max(half.x, 1.f),
                                                              std::max(half.y, 1.f),
                                                              std::max(half.z, 1.f)},
-                                                            boxPos, shapeRot, motion, layer);
+                                                            boxPos, shapeRot, motion, layer,
+                                                            collider.isTrigger);
                                     physPos = boxPos;
                                 }
                                 break;
@@ -943,7 +948,8 @@ namespace core {
                             const math::Vector3 boxPos = basePos + baseRot.rotate(shape->center);
                             physPos = boxPos;
                             physRot = baseRot;
-                            bodyId = phys.createBox(shape->halfExtents, boxPos, baseRot, motion, layer);
+                            bodyId = phys.createBox(shape->halfExtents, boxPos, baseRot,
+                                                    motion, layer, collider.isTrigger);
                             if (Scene::collisionDebugEnabled() && m_renderer &&
                                 bodyId != physics::INVALID_BODY)
                                 addCollisionDebugBox(shape->halfExtents, bodyId,
@@ -1041,6 +1047,13 @@ namespace core {
             return it->second;
         }
         return nullptr;
+    }
+
+    GameObject* Scene::findGameObjectByBody(physics::BodyId bodyId) const {
+        if (bodyId == physics::INVALID_BODY) return nullptr;
+        GameObject* unit = GameObject::byBody(bodyId);
+        if (!unit || unit->isDead() || !GameObject::isLive(unit)) return nullptr;
+        return unit;
     }
 
     Scene::Scene() : m_units(std::make_unique<manager::UnitManager>()) {
@@ -1204,6 +1217,7 @@ namespace core {
         // Physics: keyframed bodies (characters, animated door leaves) follow their attach node (now
         // posed by the animation above), then step the simulation. Dynamic bodies (ragdolls, props)
         // simulate freely; syncing their results back onto nodes is a later phase.
+        std::vector<physics::TriggerEvent> triggerEvents;
         {
         PETROL_PROFILE_SCOPE("World::physics");
         if (auto &phys = physics::PhysicsWorld::instance(); phys.ready()) {
@@ -1226,6 +1240,11 @@ namespace core {
                 }
             }
             phys.step(dt);
+
+            // Sensor (isTrigger) transitions are drained right after the physics step and
+            // dispatched to the managed scene runtime (components implementing ITriggerListener).
+            // Dispatch happens after the body readback below so callbacks can safely destroy units.
+            triggerEvents = phys.drainTriggerEvents();
 
             // ...and then the OTHER direction: a DYNAMIC body drives its unit.
             //
@@ -1340,6 +1359,15 @@ namespace core {
                 }
             }
         }
+        }
+        // Dispatch drained trigger transitions through the managed scene runtime after all
+        // physics readback work is complete, so callbacks may destroy objects safely.
+        if (!triggerEvents.empty()) {
+            auto& managed = core::managedSceneRuntime();
+            if (managed.hasTriggerSink()) {
+                for (const auto& event : triggerEvents)
+                    managed.dispatchTriggerEvent(event.triggerBody, event.otherBody, event.entered);
+            }
         }
         // Unit:link reparents SceneNode root/branch at link time; linked nodes follow their
         // parent bone through the ordinary SceneNode parent chain, so there is no post-physics

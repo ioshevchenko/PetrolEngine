@@ -70,6 +70,14 @@ namespace physics {
         core::math::Vector3 relativeVelocity;
     };
 
+    // A sensor (trigger) overlap transition. `triggerBody` is the sensor body, `otherBody` the
+    // body entering or leaving it. Events are emitted once per body pair (not per sub-shape).
+    struct TriggerEvent {
+        BodyId triggerBody = INVALID_BODY;
+        BodyId otherBody = INVALID_BODY;
+        bool entered = false;
+    };
+
     class PhysicsWorld {
     public:
         static PhysicsWorld& instance();
@@ -92,11 +100,14 @@ namespace physics {
         // half = box half-extents; radius/halfHeight for sphere/capsule (capsule half-height excludes
         // the caps). pos/rot are world-space. Returns INVALID_BODY on failure.
         BodyId createBox(const core::math::Vector3& half, const core::math::Vector3& pos,
-                         const core::math::Quaternion& rot, MotionType motion, Layer layer);
+                         const core::math::Quaternion& rot, MotionType motion, Layer layer,
+                         bool isTrigger = false);
         BodyId createSphere(float radius, const core::math::Vector3& pos,
-                            const core::math::Quaternion& rot, MotionType motion, Layer layer);
+                            const core::math::Quaternion& rot, MotionType motion, Layer layer,
+                            bool isTrigger = false);
         BodyId createCapsule(float radius, float halfHeight, const core::math::Vector3& pos,
-                             const core::math::Quaternion& rot, MotionType motion, Layer layer);
+                             const core::math::Quaternion& rot, MotionType motion, Layer layer,
+                             bool isTrigger = false);
 
         // Static triangle-mesh collision (level geometry). verts is a tightly packed x,y,z array of
         // vertCount vertices; indices is indexCount vertex indices (triangle list). Local space —
@@ -104,13 +115,15 @@ namespace physics {
         BodyId createMeshBody(const float* verts, size_t vertCount,
                               const uint32_t* indices, size_t indexCount,
                               const core::math::Vector3& pos, const core::math::Quaternion& rot,
-                              Layer layer);
+                              Layer layer, bool isTrigger = false);
         // Convex-hull collision shape that honours the requested motion type.
         BodyId createConvexHullBody(const float* verts, size_t vertCount,
                                     const core::math::Vector3& pos, const core::math::Quaternion& rot,
-                                    MotionType motion, Layer layer);
+                                    MotionType motion, Layer layer, bool isTrigger = false);
 
         void removeBody(BodyId id);
+        // Explicit destruction alias matching the trigger/body cleanup contract.
+        void destroyBody(BodyId id) { removeBody(id); }
         void setBodyEnabled(BodyId id, bool enabled);
 
         // --- Joints (ragdoll / limited_hinge / ball_and_socket / fixed) ------------------------
@@ -150,6 +163,11 @@ namespace physics {
         // velocity; falls back to a teleport for dt <= 0 / inactive body.
         void moveBodyKinematic(BodyId id, const core::math::Vector3& pos,
                                const core::math::Quaternion& rot, float dt);
+        // Public name for the Jolt MoveKinematic path (kept alongside the legacy spelling).
+        void moveKinematic(BodyId id, const core::math::Vector3& pos,
+                           const core::math::Quaternion& rot, float dt) {
+            moveBodyKinematic(id, pos, rot, dt);
+        }
         void getBodyTransform(BodyId id, core::math::Vector3& pos, core::math::Quaternion& rot) const;
 
         // Scene-space AABB of the body's shape (diagnostics: is an invisible blocker the size it
@@ -214,6 +232,8 @@ namespace physics {
         void setBodyCollisionScript(BodyId id, bool active);
         // Take and clear the contacts recorded since the last call (each physics step appends).
         std::vector<ContactEvent> drainContactEvents();
+        // Take and clear the sensor (isTrigger) enter/exit events since the last call.
+        std::vector<TriggerEvent> drainTriggerEvents();
 
         // Cast a ray; only bodies whose layer is in layerMask (bit per Layer) are considered.
         RaycastHit raycast(const core::math::Vector3& from, const core::math::Vector3& to,
@@ -262,6 +282,12 @@ namespace physics {
         std::vector<BodyId> overlapBoxIds(const core::math::Vector3& centre,
                                           const core::math::Vector3& halfExtents,
                                           const core::math::Quaternion& rotation) const;
+        // Public overlapBox spelling (same Jolt CollideShape box query).
+        std::vector<BodyId> overlapBox(const core::math::Vector3& center,
+                                       const core::math::Vector3& halfExtents,
+                                       const core::math::Quaternion& rotation) const {
+            return overlapBoxIds(center, halfExtents, rotation);
+        }
         // Cone query shape. A cone is approximated by three stacked boxes, and this returns that
         // union.
         std::vector<BodyId> overlapConeIds(const core::math::Vector3& apex,
@@ -310,6 +336,9 @@ namespace physics {
         // threads during step(); only mutated from the main thread outside step(), so no lock is
         // needed on the set itself.
         std::unordered_set<BodyId> m_collisionScriptBodies;
+        // Bodies created as sensors (isTrigger). Kept on the Moving object layer so they generate
+        // contacts against both moving and non-moving bodies without physical response.
+        std::unordered_set<BodyId> m_triggerBodies;
         struct Impl;
         Impl* m_impl = nullptr;
     };

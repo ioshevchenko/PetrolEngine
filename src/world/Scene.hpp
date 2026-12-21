@@ -165,6 +165,8 @@ namespace core {
             m_objects.clear();
         }
         SceneNode* getObject(const Idstring& id) const;
+        // Fast owner lookup for a physics body created by one of the scene's GameObjects.
+        [[nodiscard]] GameObject* findGameObjectByBody(physics::BodyId bodyId) const;
 
         std::vector<std::shared_ptr<GameObject>> getUnits() const;
         // Re-evaluate an object's membership in the active-world registry after state changes.

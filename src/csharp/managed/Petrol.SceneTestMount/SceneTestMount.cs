@@ -53,5 +53,58 @@ public sealed class SceneTestMount : BaseGameMount
                 .Set("label", "floor");
             return scene.Build();
         });
+
+        context.RegisterResourceLoader(ResourceType.Scene, "built/physics_lab", () =>
+        {
+            var scene = new SceneBuilder
+            {
+                Kind = SceneAssetKind.Scene,
+            };
+            var floor = scene.AddEntity("floor");
+            floor.Position = new Vec3(0f, 0f, -10f);
+            floor.Colliders.Add(BoxCollider(new Vec3(1000f, 1000f, 10f)));
+
+            var staticBox = scene.AddEntity("static_box");
+            staticBox.Position = new Vec3(100f, 0f, 50f);
+            staticBox.Colliders.Add(BoxCollider(new Vec3(25f, 25f, 25f)));
+
+            var door = scene.AddEntity("kinematic_door");
+            door.Position = new Vec3(0f, 100f, 50f);
+            door.Colliders.Add(BoxCollider(new Vec3(10f, 30f, 50f), keyframed: true));
+
+            var trigger = scene.AddEntity("trigger_zone");
+            trigger.Position = new Vec3(0f, -200f, 50f);
+            trigger.Colliders.Add(BoxCollider(new Vec3(40f, 40f, 50f), isTrigger: true));
+            trigger.AddComponent("test.trigger_listener");
+
+            var mover = scene.AddEntity("trigger_mover");
+            mover.Position = new Vec3(0f, -400f, 50f);
+            mover.Colliders.Add(BoxCollider(new Vec3(10f, 10f, 10f), keyframed: true));
+
+            var button = scene.AddEntity("interact_button");
+            button.Position = new Vec3(0f, 300f, 50f);
+            button.Colliders.Add(BoxCollider(new Vec3(20f, 20f, 20f)));
+            button.AddComponent("test.interactable");
+            return scene.Build();
+        });
+    }
+
+    private static SceneColliderBuilder BoxCollider(Vec3 halfExtents, bool dynamic = false,
+        bool keyframed = false, bool isTrigger = false)
+    {
+        var collider = new SceneColliderBuilder
+        {
+            Name = "box",
+            Dynamic = dynamic,
+            Keyframed = keyframed,
+            IsTrigger = isTrigger,
+            CollidesWithMover = true,
+        };
+        collider.Shapes.Add(new SceneColliderShapeBuilder
+        {
+            Shape = SceneColliderShape.Box,
+            HalfExtents = halfExtents,
+        });
+        return collider;
     }
 }

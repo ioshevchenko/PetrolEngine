@@ -54,6 +54,10 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<float, void> SetCameraFovNative;
     private static delegate* unmanaged[Cdecl]<Vec3> GetCameraPositionNative;
     private static delegate* unmanaged[Cdecl]<Vec3> GetMouseDeltaNative;
+    private static delegate* unmanaged[Cdecl]<Vec3, Vec3, float, ulong*, Vec3*, Vec3*, float*, uint*, int> RaycastNative;
+    private static delegate* unmanaged[Cdecl]<Vec3, Vec3, Quat*, ulong*, int, int> OverlapBoxNative;
+    private static delegate* unmanaged[Cdecl]<uint, ulong> ResolveBodyHandleNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3, Quat*, float, void> MoveKinematicNative;
     private static delegate* unmanaged[Cdecl]<ulong, Vec3> GetPositionNative;
     private static delegate* unmanaged[Cdecl]<ulong, Vec3, void> SetPositionNative;
     private static delegate* unmanaged[Cdecl]<ulong, int> GetMeshCountNative;
@@ -150,6 +154,8 @@ internal static unsafe class Native
         GetSceneInstancePropertyBoolNative != null && GetSceneInstancePropertyInt64Native != null &&
         GetSceneInstancePropertyFloatNative != null && GetSceneInstancePropertyStringNative != null &&
         GetSceneInstancePropertyVec3Native != null && GetSceneInstancePropertyEntityNative != null &&
+        RaycastNative != null && OverlapBoxNative != null &&
+        ResolveBodyHandleNative != null && MoveKinematicNative != null &&
         GetPositionNative != null && SetPositionNative != null &&
         GetMeshCountNative != null && IsVisibleNative != null && SetVisibleNative != null &&
         GetNodeCountNative != null && GetNodeInfoNative != null &&
@@ -291,6 +297,44 @@ internal static unsafe class Native
     internal static void SetCameraFov(float fov) => SetCameraFovNative(fov);
     internal static Vec3 GetCameraPosition() => GetCameraPositionNative();
     internal static Vec3 GetMouseDelta() => GetMouseDeltaNative();
+
+    internal static unsafe bool Raycast(Vec3 origin, Vec3 direction, float maxDistance,
+        out ulong handle, out Vec3 point, out Vec3 normal, out float distance, out uint bodyId)
+    {
+        ulong handleValue = 0;
+        Vec3 pointValue = default;
+        Vec3 normalValue = default;
+        float distanceValue = 0f;
+        uint bodyIdValue = 0;
+        var hit = RaycastNative(origin, direction, maxDistance,
+            &handleValue, &pointValue, &normalValue, &distanceValue, &bodyIdValue) != 0;
+        handle = handleValue;
+        point = pointValue;
+        normal = normalValue;
+        distance = distanceValue;
+        bodyId = bodyIdValue;
+        return hit;
+    }
+
+    internal static unsafe ulong[] OverlapBox(Vec3 center, Vec3 halfExtents, Quat rotation)
+    {
+        var rotationValue = rotation;
+        var count = OverlapBoxNative(center, halfExtents, &rotationValue, null, 0);
+        if (count <= 0)
+            return Array.Empty<ulong>();
+        var handles = new ulong[count];
+        fixed (ulong* output = handles)
+            OverlapBoxNative(center, halfExtents, &rotationValue, output, handles.Length);
+        return handles;
+    }
+
+    internal static ulong ResolveBodyHandle(uint bodyId) => ResolveBodyHandleNative(bodyId);
+
+    internal static unsafe void MoveKinematic(ulong handle, Vec3 targetPosition, Quat targetRotation, float dt)
+    {
+        var rotation = targetRotation;
+        MoveKinematicNative(handle, targetPosition, &rotation, dt);
+    }
 
     internal static Vec3 GetPosition(ulong handle) => GetPositionNative(handle);
     internal static void SetPosition(ulong handle, Vec3 pos) => SetPositionNative(handle, pos);

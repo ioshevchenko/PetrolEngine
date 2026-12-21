@@ -125,19 +125,166 @@ namespace physics {
         std::printf("[jolt] %s\n", buf);
     }
 
-    // Records contacts for bodies flagged as collision-script. OnContactAdded fires on Jolt job
-    // threads during Update, so the event queue is mutex-guarded; the flag set is only mutated from
-    // the main thread outside step(), so reading it here without a lock is safe.
+    // Records contacts for bodies flagged as collision-script and overlap transitions for sensor
+    // (isTrigger) bodies. OnContactAdded/Removed fire on Jolt job threads during Update, so the
+    // event queues and active-pair state are mutex-guarded; the flag sets are only mutated from
+    // the main thread outside step(), so reading them here without a lock is safe.
     class ScriptContactListener final : public JPH::ContactListener {
     public:
         const std::unordered_set<BodyId>* scriptBodies = nullptr;
         std::mutex mutex;
         std::vector<ContactEvent> events;
+        std::vector<TriggerEvent> triggerEvents;
+
+        struct SubKey {
+            uint32_t body1 = 0, sub1 = 0, body2 = 0, sub2 = 0;
+            bool operator==(const SubKey& o) const {
+                return body1 == o.body1 && sub1 == o.sub1 &&
+                       body2 == o.body2 && sub2 == o.sub2;
+            }
+        };
+        struct SubKeyHash {
+            size_t operator()(const SubKey& k) const {
+                uint64_t h = (uint64_t(k.body1) << 32) | k.body2;
+                h ^= (uint64_t(k.sub1) << 17) ^ (uint64_t(k.sub2) * 0x9E3779B97F4A7C15ull);
+                h ^= h >> 33; h *= 0xFF51AFD7ED558CCDull; h ^= h >> 33;
+                return static_cast<size_t>(h);
+            }
+        };
+        struct PairKey {
+            uint32_t body1 = 0, body2 = 0;
+            bool operator==(const PairKey& o) const {
+                return body1 == o.body1 && body2 == o.body2;
+            }
+        };
+        struct PairKeyHash {
+            size_t operator()(const PairKey& k) const {
+                return static_cast<size_t>((uint64_t(k.body1) << 32) | k.body2);
+            }
+        };
+        struct TriggerPairState {
+            bool sensor1 = false;
+            bool sensor2 = false;
+            int subShapeCount = 0;
+        };
+
+        std::unordered_map<SubKey, SubKey, SubKeyHash> activeSubPairs;
+        std::unordered_map<PairKey, TriggerPairState, PairKeyHash> activeTriggerPairs;
+
+        static SubKey makeSubKey(const JPH::Body& b1, const JPH::Body& b2,
+                                 const JPH::ContactManifold& manifold) {
+            uint32_t id1 = b1.GetID().GetIndexAndSequenceNumber();
+            uint32_t id2 = b2.GetID().GetIndexAndSequenceNumber();
+            uint32_t s1 = manifold.mSubShapeID1.GetValue();
+            uint32_t s2 = manifold.mSubShapeID2.GetValue();
+            if (id1 > id2) {
+                std::swap(id1, id2);
+                std::swap(s1, s2);
+            }
+            return {id1, s1, id2, s2};
+        }
+
+        void recordTriggerEnter(const JPH::Body& b1, const JPH::Body& b2,
+                                const JPH::ContactManifold& manifold) {
+            if (!b1.IsSensor() && !b2.IsSensor()) return;
+            uint32_t raw1 = b1.GetID().GetIndexAndSequenceNumber();
+            uint32_t raw2 = b2.GetID().GetIndexAndSequenceNumber();
+            const bool rawSensor1 = b1.IsSensor();
+            const bool rawSensor2 = b2.IsSensor();
+            const SubKey sub = makeSubKey(b1, b2, manifold);
+            const bool sensor1 = raw1 == sub.body1 ? rawSensor1 : rawSensor2;
+            const bool sensor2 = raw1 == sub.body1 ? rawSensor2 : rawSensor1;
+            if (!activeSubPairs.emplace(sub, sub).second) return;
+            const PairKey pk{sub.body1, sub.body2};
+            auto& state = activeTriggerPairs[pk];
+            if (state.subShapeCount == 0) {
+                state.sensor1 = sensor1;
+                state.sensor2 = sensor2;
+                if (sensor1) triggerEvents.push_back({sub.body1, sub.body2, true});
+                if (sensor2) triggerEvents.push_back({sub.body2, sub.body1, true});
+            } else {
+                state.sensor1 = state.sensor1 || sensor1;
+                state.sensor2 = state.sensor2 || sensor2;
+            }
+            ++state.subShapeCount;
+        }
+
+        void recordTriggerExit(const JPH::SubShapeIDPair& pair) {
+            uint32_t id1 = pair.GetBody1ID().GetIndexAndSequenceNumber();
+            uint32_t id2 = pair.GetBody2ID().GetIndexAndSequenceNumber();
+            uint32_t s1 = pair.GetSubShapeID1().GetValue();
+            uint32_t s2 = pair.GetSubShapeID2().GetValue();
+            if (id1 > id2) {
+                std::swap(id1, id2);
+                std::swap(s1, s2);
+            }
+            const SubKey sub{id1, s1, id2, s2};
+            if (activeSubPairs.erase(sub) == 0) return;
+            const PairKey pk{sub.body1, sub.body2};
+            auto it = activeTriggerPairs.find(pk);
+            if (it == activeTriggerPairs.end()) return;
+            if (--it->second.subShapeCount <= 0) {
+                if (it->second.sensor1) triggerEvents.push_back({pk.body1, pk.body2, false});
+                if (it->second.sensor2) triggerEvents.push_back({pk.body2, pk.body1, false});
+                activeTriggerPairs.erase(it);
+            }
+        }
+
+        void forgetBody(BodyId id) {
+            std::lock_guard<std::mutex> lock(mutex);
+            for (auto it = activeSubPairs.begin(); it != activeSubPairs.end();) {
+                if (it->first.body1 == id || it->first.body2 == id)
+                    it = activeSubPairs.erase(it);
+                else
+                    ++it;
+            }
+            for (auto it = activeTriggerPairs.begin(); it != activeTriggerPairs.end();) {
+                if (it->first.body1 == id || it->first.body2 == id)
+                    it = activeTriggerPairs.erase(it);
+                else
+                    ++it;
+            }
+            events.erase(std::remove_if(events.begin(), events.end(), [id](const ContactEvent& e) {
+                return e.body == id || e.other == id;
+            }), events.end());
+            triggerEvents.erase(std::remove_if(triggerEvents.begin(), triggerEvents.end(),
+                [id](const TriggerEvent& e) {
+                    return e.triggerBody == id || e.otherBody == id;
+                }), triggerEvents.end());
+        }
+
+        void clearAll() {
+            std::lock_guard<std::mutex> lock(mutex);
+            activeSubPairs.clear();
+            activeTriggerPairs.clear();
+            events.clear();
+            triggerEvents.clear();
+        }
+
+        // Bodies participating in an active sensor pair. Jolt removes contacts when a body goes to
+        // sleep; keeping these bodies awake preserves the trigger overlap until they truly leave.
+        std::vector<BodyId> triggerParticipantBodies() {
+            std::vector<BodyId> out;
+            std::lock_guard<std::mutex> lock(mutex);
+            out.reserve(activeTriggerPairs.size() * 2);
+            for (const auto& [pair, state] : activeTriggerPairs) {
+                if (state.sensor1 || state.sensor2) {
+                    out.push_back(pair.body1);
+                    out.push_back(pair.body2);
+                }
+            }
+            return out;
+        }
 
         void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2,
                             const JPH::ContactManifold& manifold, JPH::ContactSettings&) override {
+            const bool sensorContact = b1.IsSensor() || b2.IsSensor();
+            if (sensorContact) {
+                std::lock_guard<std::mutex> lock(mutex);
+                recordTriggerEnter(b1, b2, manifold);
+            }
             // Sensor (query-only) bodies are not script impact surfaces.
-            if (b1.IsSensor() || b2.IsSensor()) return;
+            if (sensorContact) return;
             if (!scriptBodies || scriptBodies->empty()) return;
             const BodyId id1 = b1.GetID().GetIndexAndSequenceNumber();
             const BodyId id2 = b2.GetID().GetIndexAndSequenceNumber();
@@ -158,6 +305,11 @@ namespace physics {
             std::lock_guard<std::mutex> lock(mutex);
             if (s1) events.push_back({id1, id2, pos,  n, vec(v1 - v2)});
             if (s2) events.push_back({id2, id1, pos, {-n.x, -n.y, -n.z}, vec(v2 - v1)});
+        }
+
+        void OnContactRemoved(const JPH::SubShapeIDPair& pair) override {
+            std::lock_guard<std::mutex> lock(mutex);
+            recordTriggerExit(pair);
         }
     };
 
@@ -309,6 +461,7 @@ namespace physics {
 
     void PhysicsWorld::shutdown() {
         if (!m_ready) return;
+        m_triggerBodies.clear();
         delete m_impl->jobs;
         delete m_impl->temp;
         delete m_impl;
@@ -325,6 +478,16 @@ namespace physics {
         if (dt > 0.1f) dt = 0.1f;
         const int steps = 1 + static_cast<int>(dt / (1.f / 60.f));
         m_impl->system.Update(dt, steps, m_impl->temp, m_impl->jobs);
+        if (!m_triggerBodies.empty()) {
+            const auto participants = m_impl->contacts.triggerParticipantBodies();
+            auto& bi = m_impl->system.GetBodyInterface();
+            for (const BodyId id : participants) {
+                const JPH::BodyID body(id);
+                if (!bi.IsAdded(body)) continue;
+                if (bi.GetMotionType(body) == JPH::EMotionType::Static) continue;
+                if (!bi.IsActive(body)) bi.ActivateBody(body);
+            }
+        }
     }
 
     // --- helpers -----------------------------------------------------------------------------------
@@ -365,8 +528,10 @@ namespace physics {
         applySpeedLimit(m_impl->system, id, m_impl->maxLinearVelocity);
 
         const bool transparent = m_moverTransparent.find(id) != m_moverTransparent.end();
+        const bool trigger = m_triggerBodies.find(id) != m_triggerBodies.end();
         const JPH::ObjectLayer want =
-            (motion == MotionType::Dynamic || transparent) ? Layers::MOVING : Layers::NON_MOVING;
+            (motion == MotionType::Dynamic || transparent || trigger) ? Layers::MOVING
+                                                                      : Layers::NON_MOVING;
         m_impl->system.GetBodyInterface().SetObjectLayer(JPH::BodyID(id), want);
     }
 
@@ -460,63 +625,85 @@ namespace physics {
         }
     }
 
+    // Shared body-creation setup: trigger/sensor bodies become sensors on the Moving object layer so
+    // they generate contacts with dynamic, kinematic and static bodies without physical response.
+    void configureBodySettings(JPH::BodyCreationSettings& s, const JPH::Ref<CollisionGroupFilter>& filter,
+                               MotionType motion, Layer layer, bool isTrigger) {
+        s.mCollisionGroup = JPH::CollisionGroup(filter.GetPtr(), 0, 0);
+        s.mAllowDynamicOrKinematic = true;
+        if (isTrigger) {
+            s.mIsSensor = true;
+            s.mObjectLayer = Layers::MOVING;
+        }
+        if (motion == MotionType::Kinematic || isTrigger)
+            s.mCollideKinematicVsNonDynamic = true;
+    }
+
+    // Dynamic and kinematic bodies start active so sensors can detect them even before their first
+    // move; static bodies stay inactive until moved or explicitly enabled.
+    JPH::EActivation activationFor(MotionType motion) {
+        return motion == MotionType::Static ? JPH::EActivation::DontActivate
+                                            : JPH::EActivation::Activate;
+    }
+
     BodyId PhysicsWorld::createBox(const core::math::Vector3& half, const core::math::Vector3& pos,
-                                   const core::math::Quaternion& rot, MotionType motion, Layer layer) {
+                                   const core::math::Quaternion& rot, MotionType motion, Layer layer,
+                                   bool isTrigger) {
         if (!m_ready) return INVALID_BODY;
         // Jolt requires positive, non-degenerate half-extents (>= convex radius).
         JPH::Vec3 h(std::max(half.x, 0.01f), std::max(half.y, 0.01f), std::max(half.z, 0.01f));
         JPH::BoxShape* boxShape = new JPH::BoxShape(h);
         boxShape->SetDensity(m_impl->unitDensity);
         JPH::BodyCreationSettings s(boxShape, toR(pos), toQ(rot), toMotion(motion), objLayer(layer));
-        s.mCollisionGroup = JPH::CollisionGroup(m_impl->groupFilter.GetPtr(), 0, 0);
         // Bodies may be promoted at runtime (static -> dynamic). Jolt only allows that if the body
         // was CREATED with mAllowDynamicOrKinematic — a static body otherwise has no motion
         // properties at all, and SetMotionType on it asserts.
-        s.mAllowDynamicOrKinematic = true;
+        configureBodySettings(s, m_impl->groupFilter, motion, layer, isTrigger);
 
         JPH::BodyID id = m_impl->system.GetBodyInterface().CreateAndAddBody(
-            s, motion == MotionType::Dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+            s, activationFor(motion));
         if (id.IsInvalid()) return INVALID_BODY;
         const BodyId out = id.GetIndexAndSequenceNumber();
+        if (isTrigger) m_triggerBodies.insert(out);
         applySpeedLimit(m_impl->system, out, m_impl->maxLinearVelocity);
         return out;
     }
 
     BodyId PhysicsWorld::createSphere(float radius, const core::math::Vector3& pos,
-                                      const core::math::Quaternion& rot, MotionType motion, Layer layer) {
+                                      const core::math::Quaternion& rot, MotionType motion, Layer layer,
+                                      bool isTrigger) {
         if (!m_ready) return INVALID_BODY;
         JPH::SphereShape* sphereShape = new JPH::SphereShape(std::max(radius, 0.01f));
         sphereShape->SetDensity(m_impl->unitDensity);
         JPH::BodyCreationSettings s(sphereShape,
                                     toR(pos), toQ(rot), toMotion(motion), objLayer(layer));
-        s.mCollisionGroup = JPH::CollisionGroup(m_impl->groupFilter.GetPtr(), 0, 0);
-        // Bodies may be promoted at runtime (static -> dynamic); Jolt requires the creation flag.
-        s.mAllowDynamicOrKinematic = true;
+        configureBodySettings(s, m_impl->groupFilter, motion, layer, isTrigger);
 
         JPH::BodyID id = m_impl->system.GetBodyInterface().CreateAndAddBody(
-            s, motion == MotionType::Dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+            s, activationFor(motion));
         if (id.IsInvalid()) return INVALID_BODY;
         const BodyId out = id.GetIndexAndSequenceNumber();
+        if (isTrigger) m_triggerBodies.insert(out);
         applySpeedLimit(m_impl->system, out, m_impl->maxLinearVelocity);
         return out;
     }
 
     BodyId PhysicsWorld::createCapsule(float radius, float halfHeight, const core::math::Vector3& pos,
-                                       const core::math::Quaternion& rot, MotionType motion, Layer layer) {
+                                       const core::math::Quaternion& rot, MotionType motion, Layer layer,
+                                       bool isTrigger) {
         if (!m_ready) return INVALID_BODY;
         JPH::CapsuleShape* capShape =
             new JPH::CapsuleShape(std::max(halfHeight, 0.01f), std::max(radius, 0.01f));
         capShape->SetDensity(m_impl->unitDensity);
         JPH::BodyCreationSettings s(capShape,
                                     toR(pos), toQ(rot), toMotion(motion), objLayer(layer));
-        s.mCollisionGroup = JPH::CollisionGroup(m_impl->groupFilter.GetPtr(), 0, 0);
-        // Bodies may be promoted at runtime (static -> dynamic); Jolt requires the creation flag.
-        s.mAllowDynamicOrKinematic = true;
+        configureBodySettings(s, m_impl->groupFilter, motion, layer, isTrigger);
 
         JPH::BodyID id = m_impl->system.GetBodyInterface().CreateAndAddBody(
-            s, motion == MotionType::Dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+            s, activationFor(motion));
         if (id.IsInvalid()) return INVALID_BODY;
         const BodyId out = id.GetIndexAndSequenceNumber();
+        if (isTrigger) m_triggerBodies.insert(out);
         applySpeedLimit(m_impl->system, out, m_impl->maxLinearVelocity);
         return out;
     }
@@ -524,7 +711,7 @@ namespace physics {
     BodyId PhysicsWorld::createMeshBody(const float* verts, size_t vertCount,
                                         const uint32_t* indices, size_t indexCount,
                                         const core::math::Vector3& pos, const core::math::Quaternion& rot,
-                                        Layer layer) {
+                                        Layer layer, bool isTrigger) {
         if (!m_ready || vertCount < 3 || indexCount < 3) return INVALID_BODY;
         JPH::VertexList vlist;
         vlist.reserve(static_cast<size_t>(vertCount));
@@ -543,16 +730,20 @@ namespace physics {
         settings.SetEmbedded();
         JPH::ShapeSettings::ShapeResult res = settings.Create();
         if (res.HasError()) return INVALID_BODY;
-        JPH::BodyCreationSettings s(res.Get(), toR(pos), toQ(rot), JPH::EMotionType::Static, objLayer(layer));
-        s.mCollisionGroup = JPH::CollisionGroup(m_impl->groupFilter.GetPtr(), 0, 0);
+        JPH::BodyCreationSettings s(res.Get(), toR(pos), toQ(rot), JPH::EMotionType::Static,
+                                    objLayer(isTrigger ? Layer::Moving : layer));
+        configureBodySettings(s, m_impl->groupFilter, MotionType::Static, layer, isTrigger);
         JPH::BodyID id = m_impl->system.GetBodyInterface().CreateAndAddBody(s, JPH::EActivation::DontActivate);
-        return id.IsInvalid() ? INVALID_BODY : id.GetIndexAndSequenceNumber();
+        if (id.IsInvalid()) return INVALID_BODY;
+        const BodyId out = id.GetIndexAndSequenceNumber();
+        if (isTrigger) m_triggerBodies.insert(out);
+        return out;
     }
 
     BodyId PhysicsWorld::createConvexHullBody(const float* verts, size_t vertCount,
                                               const core::math::Vector3& pos,
                                               const core::math::Quaternion& rot,
-                                              MotionType motion, Layer layer) {
+                                              MotionType motion, Layer layer, bool isTrigger) {
         if (!m_ready || vertCount < 4) return INVALID_BODY;
         JPH::Array<JPH::Vec3> points;
         points.reserve(static_cast<JPH::uint>(vertCount));
@@ -564,12 +755,12 @@ namespace physics {
         JPH::Shape* shape = res.Get();
         if (auto* convex = static_cast<JPH::ConvexShape*>(shape)) convex->SetDensity(m_impl->unitDensity);
         JPH::BodyCreationSettings s(shape, toR(pos), toQ(rot), toMotion(motion), objLayer(layer));
-        s.mCollisionGroup = JPH::CollisionGroup(m_impl->groupFilter.GetPtr(), 0, 0);
-        s.mAllowDynamicOrKinematic = true;
+        configureBodySettings(s, m_impl->groupFilter, motion, layer, isTrigger);
         JPH::BodyID id = m_impl->system.GetBodyInterface().CreateAndAddBody(
-            s, motion == MotionType::Dynamic ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+            s, activationFor(motion));
         if (id.IsInvalid()) return INVALID_BODY;
         const BodyId out = id.GetIndexAndSequenceNumber();
+        if (isTrigger) m_triggerBodies.insert(out);
         applySpeedLimit(m_impl->system, out, m_impl->maxLinearVelocity);
         return out;
     }
@@ -592,7 +783,11 @@ namespace physics {
         m_givesStandingVelocity.erase(id);
         m_takesMoverForce.erase(id);
         m_collisionScriptBodies.erase(id);
+        m_triggerBodies.erase(id);
         m_impl->bodyFilterIds.erase(id);
+        // Drop active trigger pairs and queued events involving this body synchronously, before
+        // Jolt recycles its index/sequence on a later step.
+        m_impl->contacts.forgetBody(id);
         JPH::BodyID b(id);
         auto& bi = m_impl->system.GetBodyInterface();
         // Disabled bodies were already removed from the broadphase by setBodyEnabled(false);
@@ -956,6 +1151,14 @@ namespace physics {
         if (!m_ready) return out;
         std::lock_guard<std::mutex> lock(m_impl->contacts.mutex);
         out.swap(m_impl->contacts.events);
+        return out;
+    }
+
+    std::vector<TriggerEvent> PhysicsWorld::drainTriggerEvents() {
+        std::vector<TriggerEvent> out;
+        if (!m_ready) return out;
+        std::lock_guard<std::mutex> lock(m_impl->contacts.mutex);
+        out.swap(m_impl->contacts.triggerEvents);
         return out;
     }
 

@@ -70,7 +70,9 @@ namespace {
         }
         void loadStartupAssets(render::DiligentRenderer*) override {}
         void start(const std::string&) override {}
-        void tick(float, double, bool) override {}
+        void tick(float dt, double, bool) override {
+            if (host.updateScene) host.updateScene(dt, false);
+        }
         void shutdown() override {}
 
         core::GameRuntimeHost host;
@@ -113,7 +115,7 @@ namespace {
 
         constexpr float dt = 1.0f / 16.0f;
         bool resetTriggered = false;
-        for (int frame = 0; frame < 64; ++frame)
+        for (int frame = 0; frame < 256; ++frame)
         {
             engine.update(dt);
             if (!resetTriggered &&
@@ -132,6 +134,7 @@ namespace {
         require(output.find("scene test1 pass") != std::string::npos &&
                     output.find("scene test2 pass") != std::string::npos &&
                     output.find("scene test4 pass") != std::string::npos &&
+                    output.find("scene physics pass") != std::string::npos &&
                     output.find("scene test5 pass") != std::string::npos &&
                     output.find("scene unmount pass") != std::string::npos &&
                     output.find("scene tests passed") != std::string::npos &&

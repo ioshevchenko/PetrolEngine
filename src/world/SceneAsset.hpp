@@ -232,6 +232,7 @@ namespace core {
         bool dynamic = false;
         bool noCollision = false;
         bool editorOnly = false;
+        bool isTrigger = false;
         bool collidesWithMover = true;
         // Ray/query type names are kept as hashes to stay independent of string tables.
         std::vector<uint64_t> rayTypes;

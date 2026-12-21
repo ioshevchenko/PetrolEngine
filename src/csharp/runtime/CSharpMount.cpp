@@ -57,6 +57,7 @@ namespace csharp {
         constexpr char GeometryExtensionTag2[4] = {'G', 'E', 'X', '2'};
         constexpr char RenderAtomsTag[4] = {'R', 'A', 'T', '1'};
         constexpr char ColliderGeometryTag[4] = {'C', 'G', 'E', '1'};
+        constexpr char ColliderTriggerTag[4] = {'T', 'R', 'G', '1'};
         constexpr char MaterialExtensionTag[4] = {'M', 'A', 'T', '2'};
         constexpr char EntityExtensionTag[4] = {'E', 'N', 'X', '1'};
         constexpr uint32_t MaxTextureDimension = 16384;
@@ -1036,6 +1037,8 @@ namespace csharp {
                         reader.fail();
                         return std::nullopt;
                     }
+                    if (reader.tryTag(ColliderTriggerTag))
+                        collider.isTrigger = true;
                     uint32_t shapeCount = 0;
                     if (!readCount(reader, shapeCount, MaxSceneShapes)) return std::nullopt;
                     collider.shapes.reserve(shapeCount);

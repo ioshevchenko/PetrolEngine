@@ -266,6 +266,10 @@ namespace csharp {
 
         struct ExposedUnits {
             std::unordered_map<uint64_t, std::weak_ptr<GameObject>> units;
+            // Canonical handle per live unit id within the current session. Reusing it keeps
+            // SceneInstance component ownership and physics body -> GameObject callbacks on the
+            // same wrapper even when a managed call runs through the stateless fallback host.
+            std::unordered_map<uint32_t, uint64_t> handleByUnitId;
         };
 
         static ExposedUnits& exposedUnits() {
@@ -291,16 +295,42 @@ namespace csharp {
         }
 
         uint64_t expose(const std::shared_ptr<GameObject>& unit) {
+            if (!unit) return 0;
+            auto& registry = exposedUnits();
+            const uint32_t unitId = static_cast<uint32_t>(unit->id());
+            if (const auto existing = registry.handleByUnitId.find(unitId);
+                existing != registry.handleByUnitId.end()) {
+                if (const auto found = registry.units.find(existing->second);
+                    found != registry.units.end()) {
+                    if (const auto live = found->second.lock();
+                        live && !live->isDead() && live.get() == unit.get()) {
+                        exposedHandles.insert(existing->second);
+                        return existing->second;
+                    }
+                }
+                registry.handleByUnitId.erase(existing);
+            }
             // The engine ID identifies the object. A fresh generation after reset
             // or reload prevents stale wrappers from resolving in a later session.
-            const auto handle = (uint64_t{generation} << 32) | static_cast<uint32_t>(unit->id());
-            exposedUnits().units[handle] = unit;
+            const auto handle = (uint64_t{generation} << 32) | unitId;
+            registry.units[handle] = unit;
+            registry.handleByUnitId[unitId] = handle;
             exposedHandles.insert(handle);
             return handle;
         }
 
         void releaseHandle(uint64_t handle) {
-            exposedUnits().units.erase(handle);
+            auto& registry = exposedUnits();
+            if (const auto it = registry.units.find(handle); it != registry.units.end()) {
+                const auto live = it->second.lock();
+                if (live) {
+                    const uint32_t unitId = static_cast<uint32_t>(live->id());
+                    if (const auto rev = registry.handleByUnitId.find(unitId);
+                        rev != registry.handleByUnitId.end() && rev->second == handle)
+                        registry.handleByUnitId.erase(rev);
+                }
+                registry.units.erase(it);
+            }
         }
 
         void resetHandles() {
@@ -402,6 +432,134 @@ namespace csharp {
                         return copyToBuffer(std::span<const char>(name.data(), name.size()), output, capacity);
                     }
                     return 0;
+                });
+            });
+            add("RaycastNative", [](Vec3 origin, Vec3 direction, float maxDistance,
+                                    uint64_t* outHandle, Vec3* outPoint, Vec3* outNormal,
+                                    float* outDistance, uint32_t* outBodyId) {
+                return nativeCall([&](State& state) -> int32_t {
+                    auto& phys = physics::PhysicsWorld::instance();
+                    if (!phys.ready() || !(maxDistance > 0.f) || !std::isfinite(maxDistance))
+                        return 0;
+                    if (!std::isfinite(origin.x) || !std::isfinite(origin.y) ||
+                        !std::isfinite(origin.z) || !std::isfinite(direction.x) ||
+                        !std::isfinite(direction.y) || !std::isfinite(direction.z))
+                        return 0;
+                    const float length = std::sqrt(direction.x * direction.x +
+                                                   direction.y * direction.y +
+                                                   direction.z * direction.z);
+                    if (!(length > 1e-6f)) return 0;
+                    const core::math::Vector3 dir{direction.x / length,
+                                                  direction.y / length,
+                                                  direction.z / length};
+                    const core::math::Vector3 from{origin.x, origin.y, origin.z};
+                    const core::math::Vector3 to = from + dir * maxDistance;
+                    const auto hit = phys.raycast(from, to);
+                    if (!hit.hit) return 0;
+                    uint64_t gameObjectHandle = 0;
+                    GameObject* owner = GameObject::byBody(hit.body);
+                    if (owner && core::Scene::instance())
+                        owner = core::Scene::instance()->findGameObjectByBody(hit.body);
+                    if (owner && !owner->isDead() && GameObject::isLive(owner)) {
+                        try {
+                            gameObjectHandle = state.expose(owner->shared_from_this());
+                        } catch (...) {
+                            gameObjectHandle = 0;
+                        }
+                    }
+                    if (outHandle) *outHandle = gameObjectHandle;
+                    if (outPoint) *outPoint = {hit.point.x, hit.point.y, hit.point.z};
+                    if (outNormal) *outNormal = {hit.normal.x, hit.normal.y, hit.normal.z};
+                    if (outDistance) *outDistance = hit.fraction * maxDistance;
+                    if (outBodyId) *outBodyId = hit.body;
+                    return 1;
+                });
+            });
+            add("OverlapBoxNative", [](Vec3 center, Vec3 halfExtents, const Quat* rotation,
+                                       uint64_t* output, int32_t capacity) {
+                return nativeCall([&](State& state) -> int32_t {
+                    auto& phys = physics::PhysicsWorld::instance();
+                    if (!phys.ready()) return 0;
+                    const core::math::Quaternion rot = rotation
+                        ? core::math::Quaternion(rotation->x, rotation->y, rotation->z, rotation->w)
+                        : core::math::Quaternion::identity();
+                    const auto bodies = phys.overlapBox(
+                        {center.x, center.y, center.z},
+                        {halfExtents.x, halfExtents.y, halfExtents.z}, rot);
+                    std::vector<uint64_t> handles;
+                    handles.reserve(bodies.size());
+                    std::unordered_set<uint32_t> seen;
+                    for (const auto bodyId : bodies) {
+                        GameObject* owner = core::Scene::instance()
+                            ? core::Scene::instance()->findGameObjectByBody(bodyId)
+                            : GameObject::byBody(bodyId);
+                        if (!owner || owner->isDead() || !GameObject::isLive(owner))
+                            continue;
+                        if (!seen.insert(static_cast<uint32_t>(owner->id())).second)
+                            continue;
+                        try {
+                            const auto handle = state.expose(owner->shared_from_this());
+                            if (handle != 0) handles.push_back(handle);
+                        } catch (...) {
+                        }
+                    }
+                    return copyToBuffer(std::span<const uint64_t>(handles), output, capacity);
+                });
+            });
+            add("ResolveBodyHandleNative", [](uint32_t bodyId) -> uint64_t {
+                return nativeCall([&](State& state) -> uint64_t {
+                    GameObject* owner = core::Scene::instance()
+                        ? core::Scene::instance()->findGameObjectByBody(bodyId)
+                        : GameObject::byBody(bodyId);
+                    if (!owner || owner->isDead() || !GameObject::isLive(owner))
+                        return 0;
+                    try {
+                        return state.expose(owner->shared_from_this());
+                    } catch (...) {
+                        return 0;
+                    }
+                });
+            });
+            add("MoveKinematicNative", [](uint64_t handle, Vec3 targetPosition,
+                                          const Quat* targetRotation, float dt) {
+                nativeCall([&](State& state) {
+                    auto unit = state.resolve(handle);
+                    if (!unit) return;
+                    if (!std::isfinite(targetPosition.x) || !std::isfinite(targetPosition.y) ||
+                        !std::isfinite(targetPosition.z) || !targetRotation)
+                        return;
+                    if (!std::isfinite(targetRotation->x) || !std::isfinite(targetRotation->y) ||
+                        !std::isfinite(targetRotation->z) || !std::isfinite(targetRotation->w))
+                        return;
+                    const core::math::Vector3 position{targetPosition.x, targetPosition.y,
+                                                       targetPosition.z};
+                    const core::math::Quaternion rotation{targetRotation->x, targetRotation->y,
+                                                          targetRotation->z, targetRotation->w};
+                    unit->setPosition(position);
+                    unit->setRotation(rotation);
+                    auto& phys = physics::PhysicsWorld::instance();
+                    if (!phys.ready()) return;
+                    for (auto& body : unit->physicsBodies()) {
+                        if (body.bodyId == physics::INVALID_BODY) continue;
+                        if (phys.getBodyMotionType(body.bodyId) != physics::MotionType::Kinematic)
+                            continue;
+                        core::math::Vector3 targetPos;
+                        core::math::Quaternion targetRot;
+                        unit->bodyTargetTransform(body, targetPos, targetRot);
+                        const bool useDelta = std::isfinite(dt) && dt > 0.f;
+                        if (useDelta) {
+                            // Activate the kinematic body and derive its kinematic velocity, then
+                            // snap it to the requested target immediately so ray/overlap queries
+                            // see the moved collider right away and the next step does not double
+                            // integrate the delta.
+                            phys.moveKinematic(body.bodyId, targetPos, targetRot, dt);
+                            phys.setBodyTransform(body.bodyId, targetPos, targetRot);
+                            phys.setBodyLinearVelocity(body.bodyId, {0.f, 0.f, 0.f});
+                            phys.setBodyAngularVelocity(body.bodyId, {0.f, 0.f, 0.f});
+                        } else {
+                            phys.setBodyTransform(body.bodyId, targetPos, targetRot);
+                        }
+                    }
                 });
             });
             add("GetPositionNative", [](uint64_t handle) {

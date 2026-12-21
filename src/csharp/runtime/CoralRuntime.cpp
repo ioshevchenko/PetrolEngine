@@ -207,6 +207,14 @@ namespace csharp {
                 scene.InvokeStaticMethod("EngineShutdown");
             });
         };
+        hooks.triggerEvent = [](void* ctx, uint32_t triggerBody, uint32_t otherBody, bool entered) {
+            invokeSceneHook(ctx, [=](Coral::Type& scene) {
+                scene.InvokeStaticMethod("EngineTrigger",
+                    static_cast<int32_t>(triggerBody),
+                    static_cast<int32_t>(otherBody),
+                    entered ? int32_t{1} : int32_t{0});
+            });
+        };
         core::managedSceneRuntime().install(hooks);
         sharedRuntime = shared;
         return shared;
