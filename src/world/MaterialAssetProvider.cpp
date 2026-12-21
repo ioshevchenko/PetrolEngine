@@ -10,6 +10,7 @@ namespace core {
         struct MaterialProviderEntry {
             std::string id;
             MaterialAssetProvider provider = nullptr;
+            MaterialAssetContextProvider contextProvider = nullptr;
             int priority = 0;
             uint64_t sequence = 0;
         };
@@ -47,12 +48,35 @@ namespace core {
         for (auto& entry : reg.providers) {
             if (entry.id == id) {
                 entry.provider = provider;
+                entry.contextProvider = nullptr;
                 entry.priority = priority;
                 sortProviders(reg.providers);
                 return;
             }
         }
-        reg.providers.push_back({std::string(id), provider, priority, reg.nextSequence++});
+        reg.providers.push_back({std::string(id), provider, nullptr, priority, reg.nextSequence++});
+        sortProviders(reg.providers);
+    }
+
+    void registerMaterialAssetProvider(std::string_view id, MaterialAssetContextProvider provider,
+                                       int priority) {
+        if (id.empty()) return;
+        if (!provider) {
+            (void)unregisterMaterialAssetProvider(id);
+            return;
+        }
+        auto& reg = materialProviderRegistry();
+        std::lock_guard lock(reg.mutex);
+        for (auto& entry : reg.providers) {
+            if (entry.id == id) {
+                entry.provider = nullptr;
+                entry.contextProvider = provider;
+                entry.priority = priority;
+                sortProviders(reg.providers);
+                return;
+            }
+        }
+        reg.providers.push_back({std::string(id), nullptr, provider, priority, reg.nextSequence++});
         sortProviders(reg.providers);
     }
 
@@ -68,19 +92,32 @@ namespace core {
         return true;
     }
 
-    std::optional<SceneAssetMaterial> resolveMaterialAsset(
-            std::string_view path, std::string_view extension) {
+    std::optional<ResolvedMaterialAsset> resolveMaterialAssetWithSource(
+            std::string_view path, std::string_view extension,
+            const core::package::ResourceResolveContext& context) {
         if (path.empty() || extension.empty()) return std::nullopt;
-        std::vector<MaterialAssetProvider> snapshot;
+        std::vector<MaterialProviderEntry> snapshot;
         {
             auto& reg = materialProviderRegistry();
             std::lock_guard lock(reg.mutex);
-            snapshot.reserve(reg.providers.size());
-            for (const auto& entry : reg.providers) snapshot.push_back(entry.provider);
+            snapshot = reg.providers;
         }
-        for (const auto provider : snapshot) {
-            if (auto result = provider(path, extension)) return result;
+        for (const auto& entry : snapshot) {
+            if (entry.contextProvider) {
+                if (auto result = entry.contextProvider(path, extension, context)) return result;
+            } else if (entry.provider) {
+                if (auto result = entry.provider(path, extension))
+                    return ResolvedMaterialAsset{std::move(*result), {}};
+            }
         }
         return std::nullopt;
+    }
+
+    std::optional<SceneAssetMaterial> resolveMaterialAsset(
+            std::string_view path, std::string_view extension,
+            const core::package::ResourceResolveContext& context) {
+        auto resolved = resolveMaterialAssetWithSource(path, extension, context);
+        if (!resolved) return std::nullopt;
+        return std::move(resolved->asset);
     }
 } // namespace core

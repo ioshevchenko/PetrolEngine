@@ -2,6 +2,7 @@
 #define PETROLENGINE_MODEL_LOADER_HPP
 
 #include "ModelAsset.hpp"
+#include "core/Package/ResourceIdentity.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -33,15 +34,32 @@ std::optional<ModelAsset> decodeModelBytes(std::span<const uint8_t> bytes);
 // descending priority order and return std::nullopt to decline a path/extension.
 using ModelAssetProvider = std::optional<ModelAsset> (*)(std::string_view path, std::string_view extension);
 
+// Context-aware variant. The returned ResourceIdentity records the actual source
+// (mount id + generation + local hashes) so downstream materials/textures inherit
+// the right mount context and caches distinguish same-named mounted resources.
+struct ResolvedModelAsset {
+    ModelAsset asset;
+    core::package::ResourceIdentity source;
+};
+using ModelAssetContextProvider = std::optional<ResolvedModelAsset> (*)(
+    std::string_view path,
+    std::string_view extension,
+    const core::package::ResourceResolveContext& context);
+
 // Registers (or replaces) a provider under `id`. Higher priority is tried first.
 void registerModelAssetProvider(std::string_view id, ModelAssetProvider provider, int priority = 0);
+void registerModelAssetProvider(std::string_view id, ModelAssetContextProvider provider, int priority = 0);
 
 // Removes the provider registered under `id`. Returns true when one was removed.
 bool unregisterModelAssetProvider(std::string_view id);
 
 // Resolves a canonical ModelAsset for `path`/`extension` through the registered
 // providers in priority order. Returns std::nullopt when no provider claims it.
-std::optional<ModelAsset> resolveModelAsset(std::string_view path, std::string_view extension = "model");
+std::optional<ModelAsset> resolveModelAsset(std::string_view path, std::string_view extension = "model",
+                                            const core::package::ResourceResolveContext& context = {});
+std::optional<ResolvedModelAsset> resolveModelAssetWithSource(
+    std::string_view path, std::string_view extension = "model",
+    const core::package::ResourceResolveContext& context = {});
 
 } // namespace render::model
 

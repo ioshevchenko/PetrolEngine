@@ -24,9 +24,10 @@ struct DecoderRegistry {
 
 struct ProviderEntry {
     std::string id;
-    ModelAssetProvider provider;
-    int priority;
-    uint64_t sequence;
+    ModelAssetProvider provider = nullptr;
+    ModelAssetContextProvider contextProvider = nullptr;
+    int priority = 0;
+    uint64_t sequence = 0;
 };
 
 struct ProviderRegistry {
@@ -119,12 +120,34 @@ void registerModelAssetProvider(std::string_view id, ModelAssetProvider provider
     for (auto& entry : reg.providers) {
         if (entry.id == id) {
             entry.provider = provider;
+            entry.contextProvider = nullptr;
             entry.priority = priority;
             sortProviders(reg.providers);
             return;
         }
     }
-    reg.providers.push_back({std::string(id), provider, priority, reg.nextSequence++});
+    reg.providers.push_back({std::string(id), provider, nullptr, priority, reg.nextSequence++});
+    sortProviders(reg.providers);
+}
+
+void registerModelAssetProvider(std::string_view id, ModelAssetContextProvider provider, int priority) {
+    if (id.empty()) return;
+    if (!provider) {
+        unregisterModelAssetProvider(id);
+        return;
+    }
+    auto& reg = providerRegistry();
+    std::lock_guard lock(reg.mutex);
+    for (auto& entry : reg.providers) {
+        if (entry.id == id) {
+            entry.provider = nullptr;
+            entry.contextProvider = provider;
+            entry.priority = priority;
+            sortProviders(reg.providers);
+            return;
+        }
+    }
+    reg.providers.push_back({std::string(id), nullptr, provider, priority, reg.nextSequence++});
     sortProviders(reg.providers);
 }
 
@@ -138,21 +161,32 @@ bool unregisterModelAssetProvider(std::string_view id) {
     return true;
 }
 
-std::optional<ModelAsset> resolveModelAsset(std::string_view path, std::string_view extension) {
+std::optional<ResolvedModelAsset> resolveModelAssetWithSource(
+    std::string_view path, std::string_view extension,
+    const core::package::ResourceResolveContext& context) {
     if (path.empty() || extension.empty()) return std::nullopt;
-    std::vector<ModelAssetProvider> snapshot;
+    std::vector<ProviderEntry> snapshot;
     {
         auto& reg = providerRegistry();
         std::lock_guard lock(reg.mutex);
-        snapshot.reserve(reg.providers.size());
-        for (const auto& entry : reg.providers)
-            snapshot.push_back(entry.provider);
+        snapshot = reg.providers;
     }
-    for (const auto provider : snapshot) {
-        if (auto result = provider(path, extension))
-            return result;
+    for (const auto& entry : snapshot) {
+        if (entry.contextProvider) {
+            if (auto result = entry.contextProvider(path, extension, context)) return result;
+        } else if (entry.provider) {
+            if (auto result = entry.provider(path, extension))
+                return ResolvedModelAsset{std::move(*result), {}};
+        }
     }
     return std::nullopt;
+}
+
+std::optional<ModelAsset> resolveModelAsset(std::string_view path, std::string_view extension,
+                                            const core::package::ResourceResolveContext& context) {
+    auto resolved = resolveModelAssetWithSource(path, extension, context);
+    if (!resolved) return std::nullopt;
+    return std::move(resolved->asset);
 }
 
 } // namespace render::model

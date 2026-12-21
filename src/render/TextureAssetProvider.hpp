@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/Package/ResourceIdentity.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -24,9 +26,20 @@ namespace render {
     using TextureAssetProvider = std::optional<TextureAsset> (*)(
         std::string_view path, std::string_view extension);
 
+    struct ResolvedTextureAsset {
+        TextureAsset asset;
+        core::package::ResourceIdentity source;
+    };
+    using TextureAssetContextProvider = std::optional<ResolvedTextureAsset> (*)(
+        std::string_view path,
+        std::string_view extension,
+        const core::package::ResourceResolveContext& context);
+
     // Provider registry storage lives in PetrolEngine.Render.dll so external C++
     // modules and the renderer share one registry.
     void registerTextureAssetProvider(std::string_view id, TextureAssetProvider provider,
+                                      int priority = 0);
+    void registerTextureAssetProvider(std::string_view id, TextureAssetContextProvider provider,
                                       int priority = 0);
     bool unregisterTextureAssetProvider(std::string_view id);
 
@@ -39,5 +52,9 @@ namespace render {
     // Resolves a canonical CPU texture for `path`/`extension` through the registered providers
     // in priority order. Returns std::nullopt when no provider claims the path.
     std::optional<TextureAsset> resolveTextureAsset(
-            std::string_view path, std::string_view extension = "texture");
-}
+        std::string_view path, std::string_view extension = "texture",
+        const core::package::ResourceResolveContext& context = {});
+    std::optional<ResolvedTextureAsset> resolveTextureAssetWithSource(
+        std::string_view path, std::string_view extension = "texture",
+        const core::package::ResourceResolveContext& context = {});
+} // namespace render

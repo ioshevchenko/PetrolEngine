@@ -248,11 +248,43 @@ TEST_CASE(rmlui_file_interface_reads_local_and_mounted_files) {
         CHECK_EQ(contents, std::string("local-file-contents"));
     }
 
+    // Explicit mount id URI (mount://<id>/<path>) resolves that mount.
+    {
+        Rml::String contents;
+        CHECK(fileInterface.LoadFile("mount://overlay/ui/panel.rml", contents));
+        CHECK_EQ(contents, mountedContents);
+    }
+
     // Unknown assets fail cleanly.
     {
         CHECK_EQ(fileInterface.Open("mount://ui/missing.rml"), Rml::FileHandle{0});
         CHECK_EQ(fileInterface.Open("ui/missing.rml"), Rml::FileHandle{0});
+        CHECK_EQ(fileInterface.Open("mount://overlay/ui/missing.rml"), Rml::FileHandle{0});
+        CHECK_EQ(fileInterface.Open("mount://overlay/../ui/panel.rml"), Rml::FileHandle{0});
+        CHECK_EQ(fileInterface.Open("mount://missing_mount/ui/panel.rml"), Rml::FileHandle{0});
     }
+}
+
+TEST_CASE(rmlui_explicit_mount_uri_does_not_fall_back_to_other_mount) {
+    TempDirectory firstFiles;
+    TempDirectory secondFiles;
+    firstFiles.write("ui/panel.rml", "first");
+    secondFiles.write("ui/panel.rml", "second");
+
+    MountManager mounts(PackageFormat::Directory);
+    CHECK(mounts.mount("first", std::make_shared<DirectoryPackageSource>(
+        firstFiles.path, DirectoryPackageSource::Layout::RootRelative), 0));
+    CHECK(mounts.mount("second", std::make_shared<DirectoryPackageSource>(
+        secondFiles.path, DirectoryPackageSource::Layout::RootRelative), 100));
+    rmlui::RmlFileInterface fileInterface(&mounts);
+
+    Rml::String contents;
+    CHECK(fileInterface.LoadFile("mount://first/ui/panel.rml", contents));
+    CHECK_EQ(contents, std::string("first"));
+    CHECK(fileInterface.LoadFile("mount://second/ui/panel.rml", contents));
+    CHECK_EQ(contents, std::string("second"));
+    CHECK(!fileInterface.LoadFile("mount://first/ui/other.rml", contents));
+    CHECK(!fileInterface.LoadFile("mount://first/../../escape.rml", contents));
 }
 
 TEST_CASE(rmlui_document_lifecycle_with_mock_renderer) {
@@ -454,32 +486,107 @@ TEST_CASE(rmlui_debug_overlay_resources_load) {
     CHECK(host.setElementText(docId, "stats", "FPS 60.0 | 16.67 ms"));
     CHECK(host.setElementText(docId, "coords", "Camera X 1.00 Y 2.00 Z 3.00"));
     CHECK(host.setElementText(docId, "objects", "Objects 2"));
-    CHECK(host.setElementText(docId, "hint", "[F1] Debug UI  [F2] Profiler"));
-    CHECK(host.setElementVisible(docId, "panel", false));
-    CHECK(host.setElementVisible(docId, "panel", true));
-    CHECK(host.setElementVisible(docId, "profiler_panel", false));
+    CHECK(host.setElementText(docId, "hint", "[F1] Inspector  [F2] Profiler"));
+    CHECK(host.setElementVisible(docId, "topbar", true));
+    CHECK(host.setElementVisible(docId, "left_dock", true));
+    CHECK(host.setElementVisible(docId, "right_dock", true));
+    CHECK(host.setElementVisible(docId, "mounts_panel", true));
     CHECK(host.setElementVisible(docId, "profiler_panel", true));
+    CHECK(host.setElementClass(docId, "profiler_panel", "docked", true));
+    CHECK(host.setElementValue(docId, "scene_search", "civilian"));
+    CHECK_EQ(host.getElementValue(docId, "scene_search"), "civilian");
+    CHECK(host.setElementValue(docId, "scene_search", ""));
+    CHECK_EQ(host.getElementValue(docId, "scene_search"), "");
     CHECK(host.setElementText(docId, "prof_frame", "Frame 1.00 / 2.00 / 3.00 ms"));
-    CHECK(host.setElementVisible(docId, "prof_row_0", true));
-    CHECK(host.setElementText(docId, "prof_name_0", "Engine::update"));
-    CHECK(host.setElementText(docId, "prof_values_0", "1.00 / 2.00 / 3.00  x4"));
-    CHECK(host.setElementVisible(docId, "prof_row_1", false));
+    CHECK(host.setElementInnerRml(
+        docId, "prof_list",
+        "<div class=\"prof-row\"><span class=\"prof-col-name\">Engine::update</span>"
+        "<span class=\"prof-col-vals\">1.00 / 2.00 / 3.00  x4</span></div>"));
     CHECK(host.setElementVisible(docId, "prof_more", true));
     CHECK(host.setElementText(docId, "prof_more", "... +3 more"));
-    CHECK(host.setElementVisible(docId, "mounts_empty", false));
-    CHECK(host.setElementText(docId, "mount_label_0", "Sample Mode [sample]"));
-    CHECK(host.setElementText(docId, "mount_btn_0", "Disable"));
+    CHECK(host.setElementInnerRml(
+        docId, "mounts_list",
+        "<div class=\"row\"><span class=\"row-label\">Sample Mode [sample]</span>"
+        "<span id=\"mount_btn_0\" class=\"btn\">Disable</span></div>"));
+    CHECK(host.onClick(docId, "mount_btn_0", [] {}) != 0);
+    CHECK_EQ(host.scriptCallbackCount(), 1u);
+    CHECK(host.setElementInnerRml(
+        docId, "mounts_list",
+        "<div class=\"empty-note\">No installed mounts</div>"));
+    CHECK_EQ(host.scriptCallbackCount(), 0u);
     CHECK(host.setElementText(docId, "object_name", "civilian"));
     CHECK(host.setElementText(docId, "object_meshes", "3"));
-    CHECK(host.setElementText(docId, "object_state", "2 states"));
-    CHECK(host.setElementText(docId, "object_states", "2 states"));
+    CHECK(host.setElementInnerRml(
+        docId, "anim_segments",
+        "<div class=\"seg-row\">base: idle  1.00s x1.0 [L]</div>"));
+    CHECK(host.setElementValue(docId, "anim_redirect", "idle"));
+    CHECK_EQ(host.getElementValue(docId, "anim_redirect"), "idle");
+    CHECK(host.setElementInnerRml(
+        docId, "redirects_list",
+        "<span id=\"redir_0\" class=\"redir-chip\">idle</span>"));
+    CHECK(host.setElementInnerRml(
+        docId, "vars_list",
+        "<div class=\"var-row\"><span class=\"var-name\">cbt</span><span class=\"var-val\">1.00</span></div>"));
     CHECK(host.setElementText(docId, "object_pos", "1.00, 2.00, 3.00"));
+    CHECK(host.setElementValue(docId, "edit_pos_x", "1.00"));
+    CHECK(host.setElementValue(docId, "edit_pos_y", "2.00"));
+    CHECK(host.setElementValue(docId, "edit_pos_z", "3.00"));
+    CHECK_EQ(host.getElementValue(docId, "edit_pos_x"), "1.00");
     CHECK(host.setElementText(docId, "object_rot", "0.00, 0.00, 0.00, 1.00"));
-    CHECK(host.setElementText(docId, "page_info", "Page 1/1 (2)"));
-    CHECK(host.setElementText(docId, "obj_label_0", "> 0: civilian [3]"));
-    CHECK(host.setElementVisible(docId, "obj_row_0", true));
-    CHECK(host.setElementText(docId, "state_next", "Next State"));
+    CHECK(host.setElementText(docId, "object_nodes_count", "4"));
+    CHECK(host.setElementText(docId, "page_info", "1/1 (2)"));
+    CHECK(host.setElementInnerRml(
+        docId, "objects_list",
+        "<div class=\"tree-row\"><span id=\"obj_exp_0\" class=\"tree-exp\">v</span>"
+        "<span id=\"obj_row_0\" class=\"tree-lbl\">civilian [3]</span></div>"
+        "<div id=\"tnode_0\" class=\"node-tree-row\">  [V] root_point</div>"));
+    CHECK(host.setElementInnerRml(
+        docId, "states_list",
+        "<div id=\"state_row_0\" class=\"state-row\">idle</div>"));
+    CHECK(host.setElementClass(docId, "obj_row_0", "selected", true));
+    CHECK(host.setElementClass(docId, "comp_renderer", "collapsed", false));
+    CHECK(host.setElementClass(docId, "comp_animator", "collapsed", false));
+    CHECK(!host.setElementClass(docId, "obj_row_0", "", true));
+    CHECK(!host.setElementClass(docId, "missing_id", "selected", true));
     CHECK(host.setElementText(docId, "reload_btn", "Reload C#"));
     CHECK(host.update());
+
+    host.setInputMode(rmlui::UiInputMode::Interactive);
+    CHECK(host.setElementVisible(docId, "right_dock", false));
+    CHECK(host.update());
+    CHECK(host.setElementVisible(docId, "right_dock", true));
+    CHECK(host.setElementVisible(docId, "insp_empty", false));
+    CHECK(host.setElementVisible(docId, "insp_body", true));
+    CHECK(host.update());
+
+    int focusClicks = 0;
+    int nudgeClicks = 0;
+    CHECK(host.onClick(docId, "act_focus", [&] { ++focusClicks; }) != 0);
+    CHECK(host.onClick(docId, "pos_x_p", [&] { ++nudgeClicks; }) != 0);
+    for (int y = 40; y <= 280 && (focusClicks == 0 || nudgeClicks == 0); y += 6) {
+        for (int x = 885; x <= 1180 && (focusClicks == 0 || nudgeClicks == 0); x += 8) {
+            sendLeftClick(host, static_cast<float>(x), static_cast<float>(y));
+        }
+    }
+    CHECK(focusClicks >= 1);
+    CHECK(nudgeClicks >= 1);
+
+    std::string manyStates;
+    for (int i = 0; i < 32; ++i) {
+        manyStates += "<div id=\"state_row_" + std::to_string(i) + "\" class=\"state-row\">state_" + std::to_string(i) + "</div>";
+    }
+    CHECK(host.setElementInnerRml(docId, "states_list", manyStates));
+    CHECK(host.update());
+
+    focusClicks = 0;
+    nudgeClicks = 0;
+    for (int y = 40; y <= 280 && (focusClicks == 0 || nudgeClicks == 0); y += 6) {
+        for (int x = 885; x <= 1180 && (focusClicks == 0 || nudgeClicks == 0); x += 8) {
+            sendLeftClick(host, static_cast<float>(x), static_cast<float>(y));
+        }
+    }
+    CHECK(focusClicks >= 1);
+    CHECK(nudgeClicks >= 1);
+
     host.shutdown();
 }

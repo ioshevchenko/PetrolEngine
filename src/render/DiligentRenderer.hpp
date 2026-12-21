@@ -1,6 +1,7 @@
 #ifndef PETROLENGINE_DILIGENTRENDERER_HPP
 #define PETROLENGINE_DILIGENTRENDERER_HPP
 
+#include <filesystem>
 #include <memory>
 #include <span>
 #include <stack>
@@ -20,11 +21,8 @@
 #include "RenderDevice.h"
 #include "Manager/TextureManager.hpp"
 #include "Shader/ShaderDesc.hpp"
+#include "core/Package/ResourceIdentity.hpp"
 #include "SDL3/SDL_video.h"
-
-namespace std::filesystem {
-    class path;
-}
 
 namespace render::shader { class ShaderManager; }
 
@@ -92,6 +90,14 @@ namespace render {
         std::stack<Diligent::float4x4> m_transformStack;
         bool m_worldSpaceGui = false;
         mutable std::unordered_map<std::string, std::string> m_depthPipelineNames;
+        // Keep newly added members after all pre-existing fields so inline accessors compiled
+        // against older headers (device(), shaderManager(), swapChainDesc()) keep their offsets.
+        // Legacy path alias -> resolved cache key (keeps path-based GUI/Lua callers working
+        // while material draws key by actual resource identity).
+        std::unordered_map<std::string, std::string> m_textureAliases;
+        // Diagnostics counters for cache/upload verification.
+        uint64_t m_textureUploadCount = 0;
+        uint64_t m_textureCacheHitCount = 0;
         [[nodiscard]] Diligent::float4x4 currentGuiTransform() const;
 
         float m_frameCameraPos[3] = {0.f, 0.f, 0.f};
@@ -99,10 +105,22 @@ namespace render {
 
         CachedPSO* getOrCreateMaterialPSO(uint64_t templateHash, bool skinned = false);
         CachedPSO* getOrCreateMaterialPSO(const MaterialDrawData& material, bool skinned = false);
-        std::string materialPSOKey(const MaterialDrawData& material) const;
+        static std::string materialPSOKey(const MaterialDrawData& material);
         static std::string materialInstanceKey(const std::string& psoKey,
                                                const MaterialDrawData& material,
                                                bool skinned);
+        [[nodiscard]] const core::package::ResourceIdentity* textureIdentityForSlot(
+            const MaterialDrawData& material, std::string_view slot) const;
+        [[nodiscard]] std::string textureCacheKeyForSlot(const MaterialDrawData& material,
+                                                         std::string_view slot,
+                                                         const std::string& path) const;
+        [[nodiscard]] Diligent::ITextureView* lookupTextureView(const std::string& key) const;
+        [[nodiscard]] std::string textureKeyForLookup(const std::string& keyOrPath) const;
+        [[nodiscard]] core::package::ResourceIdentity ensureTextureInternal(
+            const std::string& path,
+            const core::package::ResourceResolveContext& context,
+            const core::package::ResourceIdentity* expected,
+            bool aliasLegacyPath);
         Diligent::ITextureView* fallbackTextureView(shader::TextureFallback fallback) const;
         Diligent::ISampler* getOrCreateSampler(const std::string& presetName);
         void fillMaterialParams(Diligent::IBuffer* paramsCb,
@@ -170,6 +188,22 @@ namespace render {
         }
 
         void loadTexture(const std::string& path) override;
+        // Mount-aware texture load: explicit URIs select the mount, relative paths use
+        // the parent resource context for first-try/fallback resolution.
+        void loadTexture(const std::string& path,
+                         const core::package::ResourceResolveContext& context);
+        void loadTextureResolved(const std::string& path,
+                                 const core::package::ResourceIdentity& identity);
+        // Resolves, uploads when needed and returns the actual resource identity. Used by
+        // Scene apply so material texture identities and GPU cache keys share one canonical
+        // identity (direct and fallback requests resolve to the same key).
+        [[nodiscard]] core::package::ResourceIdentity ensureTexture(
+            const std::string& path,
+            const core::package::ResourceResolveContext& context);
+        [[nodiscard]] static std::string materialInstanceKeyFor(
+            const MaterialDrawData& material, bool skinned = false);
+        [[nodiscard]] uint64_t textureUploadCount() const { return m_textureUploadCount; }
+        [[nodiscard]] uint64_t textureCacheHitCount() const { return m_textureCacheHitCount; }
 
         void drawBitmap(float x, float y, float w, float h, const std::string &texture,
             const core::Color &color, render::Rect rect, bool wrap = false, float rotation = 0.f, const std::string& renderTemplate = {}, BlendMode blend = BlendMode::Normal) override;

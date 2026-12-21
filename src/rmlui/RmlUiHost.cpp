@@ -10,6 +10,7 @@
 #include <RmlUi/Core/Core.h>
 #include <RmlUi/Core/Element.h>
 #include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/Elements/ElementFormControl.h>
 #include <RmlUi/Core/Event.h>
 #include <RmlUi/Core/EventListener.h>
 #include <RmlUi/Core/Input.h>
@@ -290,6 +291,31 @@ namespace rmlui {
             }
         }
 
+        void removeCallbacksUnder(uint64_t docId, const Rml::Element* ancestor) {
+            if (!ancestor) return;
+            for (auto it = clicks.begin(); it != clicks.end();) {
+                if (it->second.docId != docId || !it->second.element) {
+                    ++it;
+                    continue;
+                }
+                bool descendant = false;
+                for (const Rml::Element* parent = it->second.element->GetParentNode();
+                     parent != nullptr; parent = parent->GetParentNode()) {
+                    if (parent == ancestor) {
+                        descendant = true;
+                        break;
+                    }
+                }
+                if (descendant) {
+                    if (it->second.listener)
+                        it->second.element->RemoveEventListener("click", it->second.listener.get());
+                    it = clicks.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+
         bool removeCallback(uint64_t callbackId) {
             const auto it = clicks.find(callbackId);
             if (it == clicks.end()) return false;
@@ -463,7 +489,20 @@ namespace rmlui {
         if (!document) return false;
         auto* element = document->GetElementById(elementId);
         if (!element) return false;
+        m_impl->removeCallbacksUnder(docId, element);
         element->SetInnerRML(escapeRmlText(text));
+        return true;
+    }
+
+    bool RmlUiHost::setElementInnerRml(uint64_t docId, const std::string& elementId,
+                                       const std::string& rml) {
+        if (!m_impl) return false;
+        auto* document = m_impl->findDocument(docId);
+        if (!document) return false;
+        auto* element = document->GetElementById(elementId);
+        if (!element) return false;
+        m_impl->removeCallbacksUnder(docId, element);
+        element->SetInnerRML(rml);
         return true;
     }
 
@@ -474,6 +513,43 @@ namespace rmlui {
         auto* element = document->GetElementById(elementId);
         if (!element) return false;
         return element->SetProperty("visibility", visible ? "visible" : "hidden");
+    }
+
+    bool RmlUiHost::setElementClass(uint64_t docId, const std::string& elementId,
+                                    const std::string& className, bool active) {
+        if (!m_impl || className.empty()) return false;
+        auto* document = m_impl->findDocument(docId);
+        if (!document) return false;
+        auto* element = document->GetElementById(elementId);
+        if (!element) return false;
+        element->SetClass(className, active);
+        return true;
+    }
+
+    std::string RmlUiHost::getElementValue(uint64_t docId, const std::string& elementId) const {
+        if (!m_impl) return {};
+        auto* document = m_impl->findDocument(docId);
+        if (!document) return {};
+        auto* element = document->GetElementById(elementId);
+        if (!element) return {};
+        if (auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(element))
+            return control->GetValue();
+        return element->GetAttribute<Rml::String>("value", "");
+    }
+
+    bool RmlUiHost::setElementValue(uint64_t docId, const std::string& elementId,
+                                    const std::string& value) {
+        if (!m_impl) return false;
+        auto* document = m_impl->findDocument(docId);
+        if (!document) return false;
+        auto* element = document->GetElementById(elementId);
+        if (!element) return false;
+        if (auto* control = rmlui_dynamic_cast<Rml::ElementFormControl*>(element)) {
+            control->SetValue(value);
+            return true;
+        }
+        element->SetAttribute("value", value);
+        return true;
     }
 
     uint64_t RmlUiHost::onClick(uint64_t docId, const std::string& elementId,

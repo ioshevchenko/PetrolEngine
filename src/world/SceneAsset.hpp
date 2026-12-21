@@ -12,6 +12,7 @@
 #include "core/MaterialParam.hpp"
 #include "core/Math/Quaternion.hpp"
 #include "core/Math/Vector3.hpp"
+#include "core/Package/ResourceIdentity.hpp"
 
 namespace core {
     // CPU-only, format-neutral description of a unit or scene asset.
@@ -59,6 +60,9 @@ namespace core {
         float intensity = 1.0f;
         float alphaRef = 0.5f;
         bool colorPass = true;
+        // Actual source that supplied this material (used as dependency context for
+        // its texture slots). Empty for inline/legacy material descriptors.
+        core::package::ResourceIdentity resolvedSource;
     };
 
     struct SceneAssetMaterialGroup {
@@ -347,6 +351,9 @@ namespace core {
         std::vector<SceneAssetEntity> entities;
         std::vector<SceneAssetMaterial> materials;
         std::vector<SceneAssetMaterialGroup> materialGroups;
+        // Actual source that supplied this scene/unit descriptor. Dependencies resolve
+        // against this mount first before falling back to the active mount order.
+        core::package::ResourceIdentity resolvedSource;
     };
 }
 

@@ -10,7 +10,7 @@
 #include "../Idstring.hpp"
 #include "../Package/IPackageSource.hpp"
 
-namespace core::package { class GameMountRegistry; }
+namespace core::package { class GameMountRegistry; class MountManager; }
 
 namespace core::manager {
     class PackageManager: public Singleton<PackageManager> {
@@ -36,6 +36,8 @@ namespace core::manager {
         // Worker I/O goes directly through the thread-safe source, without the
         // main-thread read hook. Join workers before destroying PackageManager.
         [[nodiscard]] package::IPackageSource& packageSource() { return *m_source; }
+        [[nodiscard]] const package::IPackageSource& packageSource() const { return *m_source; }
+        [[nodiscard]] package::MountManager* mountManager() const;
         [[nodiscard]] package::GameMountRegistry* gameMounts() { return m_gameMounts.get(); }
         [[nodiscard]] std::vector<package::AssetRef> findByExtension(uint64_t ext_hash) const;
 

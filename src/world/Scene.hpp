@@ -6,6 +6,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <core/Package/ResourceIdentity.hpp>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -113,6 +114,10 @@ namespace core {
         // when no registered loader claims the asset as available. The chosen loader's generic
         // spawnAsset callback is used when present, otherwise its descriptor loadUnitAsset callback.
         GameObject* spawnAsset(Idstring id, math::Vector3 position, math::Quaternion rotation) const;
+        // String-path entry preserving mount URIs ("mount://<id>/<path>"). Plain legacy
+        // strings fall back to the Idstring dispatch when no path loader claims them.
+        GameObject* spawnAsset(const std::string& path, math::Vector3 position,
+                               math::Quaternion rotation) const;
 
         void setRaycastBounds(const math::Vector3&, const math::Vector3&) {
             std::cerr << "[World] setRaycastBounds" << std::endl;

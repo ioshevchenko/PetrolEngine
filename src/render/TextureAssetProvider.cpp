@@ -11,6 +11,7 @@ namespace render {
         struct TextureProviderEntry {
             std::string id;
             TextureAssetProvider provider = nullptr;
+            TextureAssetContextProvider contextProvider = nullptr;
             int priority = 0;
             uint64_t sequence = 0;
         };
@@ -53,13 +54,38 @@ namespace render {
         for (auto& entry : reg.providers) {
             if (entry.id == id) {
                 entry.provider = provider;
+                entry.contextProvider = nullptr;
                 entry.priority = priority;
                 sortProviders(reg.providers);
                 bumpGeneration(reg);
                 return;
             }
         }
-        reg.providers.push_back({std::string(id), provider, priority, reg.nextSequence++});
+        reg.providers.push_back({std::string(id), provider, nullptr, priority, reg.nextSequence++});
+        sortProviders(reg.providers);
+        bumpGeneration(reg);
+    }
+
+    void registerTextureAssetProvider(std::string_view id, TextureAssetContextProvider provider,
+                                      int priority) {
+        if (id.empty()) return;
+        if (!provider) {
+            (void)unregisterTextureAssetProvider(id);
+            return;
+        }
+        auto& reg = textureProviderRegistry();
+        std::lock_guard lock(reg.mutex);
+        for (auto& entry : reg.providers) {
+            if (entry.id == id) {
+                entry.provider = nullptr;
+                entry.contextProvider = provider;
+                entry.priority = priority;
+                sortProviders(reg.providers);
+                bumpGeneration(reg);
+                return;
+            }
+        }
+        reg.providers.push_back({std::string(id), nullptr, provider, priority, reg.nextSequence++});
         sortProviders(reg.providers);
         bumpGeneration(reg);
     }
@@ -86,24 +112,39 @@ namespace render {
         return textureProviderRegistry().generation.load(std::memory_order_acquire);
     }
 
-    std::optional<TextureAsset> resolveTextureAsset(
-            std::string_view path, std::string_view extension) {
+    std::optional<ResolvedTextureAsset> resolveTextureAssetWithSource(
+        std::string_view path, std::string_view extension,
+        const core::package::ResourceResolveContext& context) {
         if (path.empty() || extension.empty()) return std::nullopt;
-        std::vector<TextureAssetProvider> snapshot;
+        std::vector<TextureProviderEntry> snapshot;
         uint64_t generation = 0;
         {
             auto& reg = textureProviderRegistry();
             std::lock_guard lock(reg.mutex);
-            snapshot.reserve(reg.providers.size());
-            for (const auto& entry : reg.providers) snapshot.push_back(entry.provider);
+            snapshot = reg.providers;
             generation = reg.generation.load(std::memory_order_acquire);
         }
-        for (const auto provider : snapshot) {
-            if (auto result = provider(path, extension)) {
-                result->generation = generation;
-                return result;
+        for (const auto& entry : snapshot) {
+            if (entry.contextProvider) {
+                if (auto result = entry.contextProvider(path, extension, context)) {
+                    result->asset.generation = generation;
+                    return result;
+                }
+            } else if (entry.provider) {
+                if (auto result = entry.provider(path, extension)) {
+                    result->generation = generation;
+                    return ResolvedTextureAsset{std::move(*result), {}};
+                }
             }
         }
         return std::nullopt;
+    }
+
+    std::optional<TextureAsset> resolveTextureAsset(
+        std::string_view path, std::string_view extension,
+        const core::package::ResourceResolveContext& context) {
+        auto resolved = resolveTextureAssetWithSource(path, extension, context);
+        if (!resolved) return std::nullopt;
+        return std::move(resolved->asset);
     }
 } // namespace render

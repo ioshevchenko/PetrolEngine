@@ -59,7 +59,12 @@ namespace rmlui {
         uint64_t loadDocumentFromMemory(const std::string& rml);
         void closeDocument(uint64_t docId);
         bool setElementText(uint64_t docId, const std::string& elementId, const std::string& text);
+        bool setElementInnerRml(uint64_t docId, const std::string& elementId, const std::string& rml);
         bool setElementVisible(uint64_t docId, const std::string& elementId, bool visible);
+        bool setElementClass(uint64_t docId, const std::string& elementId,
+                             const std::string& className, bool active);
+        std::string getElementValue(uint64_t docId, const std::string& elementId) const;
+        bool setElementValue(uint64_t docId, const std::string& elementId, const std::string& value);
         uint64_t onClick(uint64_t docId, const std::string& elementId, std::function<void()> callback);
         // Removes one script-visible click callback by the handle returned from onClick().
         bool offClick(uint64_t clickId);

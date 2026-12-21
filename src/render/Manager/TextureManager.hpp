@@ -16,6 +16,7 @@ namespace render::manager {
         void add(const std::string &path, Diligent::RefCntAutoPtr<Diligent::ITextureView> texture);
 
         Diligent::ITextureView* get(const std::string &path);
+        const Diligent::ITextureView* get(const std::string &path) const;
 
         core::math::Vector3 getSize(const std::string &path);
 

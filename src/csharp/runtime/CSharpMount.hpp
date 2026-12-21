@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/Package/IGameMount.hpp"
+#include "core/Package/MountManager.hpp"
 #include "render/Model/ModelAsset.hpp"
 #include "world/SceneAsset.hpp"
 
@@ -64,10 +65,12 @@ namespace csharp {
     // resources are stored as owned canonical engine resources and exposed through
     // readResource() (read() returns nullopt for them); active mounts also publish them
     // to ordinary engine loading paths through CSharpResourceBridge's neutral seams.
-    class CSharpPackageSource final : public core::package::IPackageSource {
+    class CSharpPackageSource final : public core::package::IPackageSource,
+                                      public core::package::IMountStateListener {
     public:
         CSharpPackageSource(std::shared_ptr<detail::MountSession> session,
-                            std::vector<detail::MountRegistration> registrations);
+                            std::vector<detail::MountRegistration> registrations,
+                            std::string mountId = {});
         ~CSharpPackageSource() override;
 
         CSharpPackageSource(const CSharpPackageSource&) = delete;
@@ -94,6 +97,14 @@ namespace csharp {
         void unload(uint64_t packageHash) override;
         [[nodiscard]] bool loaded(uint64_t packageHash) const override;
         [[nodiscard]] bool package_exists(uint64_t packageHash) const override;
+
+        void onMountEvent(const core::package::MountEvent& event) override;
+        [[nodiscard]] std::string mountId() const;
+        [[nodiscard]] uint64_t mountGeneration() const;
+        [[nodiscard]] int mountPriority() const;
+        [[nodiscard]] uint64_t mountSequence() const;
+        [[nodiscard]] bool mountEnabled() const;
+        [[nodiscard]] bool hasMountEvent() const;
 
     private:
         struct Impl;

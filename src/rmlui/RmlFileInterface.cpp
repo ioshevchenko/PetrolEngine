@@ -2,6 +2,8 @@
 
 #include "core/Math/Hash64.hpp"
 #include "core/Package/IPackageSource.hpp"
+#include "core/Package/MountManager.hpp"
+#include "core/Package/ResourceUri.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -150,6 +152,37 @@ namespace rmlui {
 
     bool RmlFileInterface::readFromMount(const Rml::String& path, std::vector<uint8_t>& out) const {
         if (!m_packageSource) return false;
+
+        // Explicit mount://<id>/<path> URIs are resolved by MountManager when the
+        // first segment names a known mount. Unknown ids keep the old RmlUi meaning
+        // of mount://<path> as "package lookup" for backwards compatibility.
+        if (hasMountScheme(path)) {
+            if (const auto* mounts =
+                    dynamic_cast<const core::package::MountManager*>(m_packageSource)) {
+                const auto parsed = core::package::parseResourceUri(path);
+                if (!parsed.ok()) return false;
+                if (mounts->findMount(parsed.uri->mountId).has_value()) {
+                    std::string normalized = normalizeMountPath(parsed.uri->path);
+                    const size_t slash = normalized.rfind('/');
+                    const size_t dot = normalized.rfind('.');
+                    if (dot == std::string::npos || dot + 1 >= normalized.size() ||
+                        (slash != std::string::npos && dot < slash + 1))
+                        return false;
+                    const std::string pathWithoutExt = normalized.substr(0, dot);
+                    const std::string ext = normalized.substr(dot + 1);
+                    if (pathWithoutExt.empty() || ext.empty()) return false;
+                    const std::string uri = core::package::resourceUriString(
+                        parsed.uri->mountId, pathWithoutExt);
+                    const auto resolved = mounts->resolve(uri, ext, {});
+                    if (!resolved.found()) return false;
+                    auto asset = resolved.source->read(resolved.identity.pathHash,
+                                                       resolved.identity.extHash);
+                    if (!asset) return false;
+                    out.assign(asset->begin(), asset->end());
+                    return true;
+                }
+            }
+        }
 
         std::string pathWithoutExt;
         std::string ext;

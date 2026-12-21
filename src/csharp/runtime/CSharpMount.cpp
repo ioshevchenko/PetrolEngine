@@ -1508,15 +1508,23 @@ namespace csharp {
                 session->runtime->host, nextMountContextName());
             if (session->context->context.GetContextId() == -1)
                 throw std::runtime_error("Could not create a C# mount load context");
-            auto& api = session->context->context.LoadAssembly(
-                utf8Path(session->runtimeDirectory / "Petrol.Api.dll"));
+            const auto apiPath = validateManagedAssemblyPath(
+                session->runtimeDirectory / "Petrol.Api.dll", session->runtimeDirectory);
+            auto& api = session->context->context.LoadAssembly(utf8Path(apiPath));
             if (api.GetLoadStatus() != Coral::AssemblyLoadStatus::Success)
                 throw std::runtime_error("Could not load Petrol.Api.dll for C# mounts");
             bindMountNatives(api);
             for (const auto& plugin : plugins) {
-                auto& assembly = session->context->context.LoadAssembly(utf8Path(plugin));
+                std::filesystem::path validatedPlugin;
+                try {
+                    validatedPlugin = validateManagedAssemblyPath(plugin);
+                } catch (const std::exception& ex) {
+                    std::cerr << "[C#] Rejected mount plugin " << utf8Path(plugin) << ": " << ex.what() << '\n';
+                    continue;
+                }
+                auto& assembly = session->context->context.LoadAssembly(utf8Path(validatedPlugin));
                 if (assembly.GetLoadStatus() != Coral::AssemblyLoadStatus::Success)
-                    std::cerr << "[C#] Could not load mount plugin " << utf8Path(plugin) << '\n';
+                    std::cerr << "[C#] Could not load mount plugin " << utf8Path(validatedPlugin) << '\n';
             }
             session->mountHost = &api.GetLocalType("Petrol.MountHost");
             if (!session->mountHost || !*session->mountHost)
@@ -1539,12 +1547,25 @@ namespace csharp {
         std::shared_ptr<detail::MountSession> session;
         mutable std::mutex mutex;
         std::unordered_map<uint64_t, std::unordered_map<uint64_t, Entry>> entries;
+
+        mutable std::mutex metadataMutex;
+        std::string mountId;
+        uint64_t generation = 0;
+        int priority = 0;
+        uint64_t sequence = 0;
+        bool enabled = true;
+        bool hasMountEvent = false;
     };
 
     CSharpPackageSource::CSharpPackageSource(std::shared_ptr<detail::MountSession> session,
-                                             std::vector<detail::MountRegistration> registrations)
+                                             std::vector<detail::MountRegistration> registrations,
+                                             std::string mountId)
         : m_impl(std::make_unique<Impl>()) {
         m_impl->session = std::move(session);
+        m_impl->mountId = std::move(mountId);
+        static std::atomic<uint64_t> localGeneration{1};
+        m_impl->generation = localGeneration.fetch_add(1, std::memory_order_relaxed);
+        core::package::registerMountStateListener(this, this);
         for (auto& registration : registrations) {
             if (registration.path.empty() || registration.extension.empty()) continue;
             const auto pathHash = core::math::Hash64::hashString(registration.path, 0);
@@ -1561,7 +1582,9 @@ namespace csharp {
         }
     }
 
-    CSharpPackageSource::~CSharpPackageSource() = default;
+    CSharpPackageSource::~CSharpPackageSource() {
+        core::package::unregisterMountStateListener(this);
+    }
 
     core::package::PackageFormat CSharpPackageSource::format() const {
         return core::package::PackageFormat::Composite;
@@ -1641,6 +1664,57 @@ namespace csharp {
     bool CSharpPackageSource::loaded(uint64_t) const { return false; }
     bool CSharpPackageSource::package_exists(uint64_t) const { return false; }
 
+    void CSharpPackageSource::onMountEvent(const core::package::MountEvent& event) {
+        std::lock_guard lock(m_impl->metadataMutex);
+        if (!event.id.empty()) m_impl->mountId = event.id;
+        m_impl->generation = event.generation;
+        m_impl->priority = event.priority;
+        m_impl->sequence = event.sequence;
+        m_impl->hasMountEvent = true;
+        switch (event.type) {
+        case core::package::MountEvent::Type::Unmounted:
+            m_impl->enabled = false;
+            break;
+        case core::package::MountEvent::Type::EnabledChanged:
+        case core::package::MountEvent::Type::Mounted:
+        case core::package::MountEvent::Type::PriorityChanged:
+            m_impl->enabled = event.enabled;
+            break;
+        case core::package::MountEvent::Type::Reloaded:
+            break;
+        }
+    }
+
+    std::string CSharpPackageSource::mountId() const {
+        std::lock_guard lock(m_impl->metadataMutex);
+        return m_impl->mountId;
+    }
+
+    uint64_t CSharpPackageSource::mountGeneration() const {
+        std::lock_guard lock(m_impl->metadataMutex);
+        return m_impl->generation;
+    }
+
+    int CSharpPackageSource::mountPriority() const {
+        std::lock_guard lock(m_impl->metadataMutex);
+        return m_impl->priority;
+    }
+
+    uint64_t CSharpPackageSource::mountSequence() const {
+        std::lock_guard lock(m_impl->metadataMutex);
+        return m_impl->sequence;
+    }
+
+    bool CSharpPackageSource::mountEnabled() const {
+        std::lock_guard lock(m_impl->metadataMutex);
+        return m_impl->enabled;
+    }
+
+    bool CSharpPackageSource::hasMountEvent() const {
+        std::lock_guard lock(m_impl->metadataMutex);
+        return m_impl->hasMountEvent;
+    }
+
     CSharpGameMount::CSharpGameMount(std::shared_ptr<detail::MountSession> session, int32_t index,
                                      std::string id, std::string title, uint32_t steamAppId)
         : m_session(std::move(session)), m_index(index), m_id(std::move(id)),
@@ -1666,7 +1740,7 @@ namespace csharp {
 
     std::shared_ptr<core::package::IPackageSource> CSharpGameMount::mount() {
         auto registrations = m_session->mount(m_index);
-        auto source = std::make_shared<CSharpPackageSource>(m_session, std::move(registrations));
+        auto source = std::make_shared<CSharpPackageSource>(m_session, std::move(registrations), m_id);
         if (m_activeSource) CSharpResourceBridge::instance().detachSource(m_activeSource);
         m_activeSource = source;
         CSharpResourceBridge::instance().attachSource(source);

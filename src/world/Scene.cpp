@@ -26,6 +26,7 @@
 #include <unordered_set>
 #include "core/Diagnostics/FrameProfiler.hpp"
 #include "core/Math/Hash64.hpp"
+#include "core/ResourceResolver.hpp"
 #include "render/Model/ModelAsset.hpp"
 #include "render/Model/ModelLoader.hpp"
 #include "render/LightIntensityTable.hpp"
@@ -521,6 +522,10 @@ namespace core {
             unit->animStateMachine().setFileScope(Idstring(entity.animationStateMachine).raw_hash());
 
         // --- Meshes ---------------------------------------------------------------------------
+        const core::package::ResourceResolveContext sceneContext =
+            asset.resolvedSource.valid()
+                ? core::package::ResourceResolveContext::from(asset.resolvedSource)
+                : core::package::ResourceResolveContext{};
         for (const auto& mesh : entity.meshes) {
             SceneNode* node = nullptr;
             if (const auto it = nodeByName.find(mesh.node.raw_hash()); it != nodeByName.end())
@@ -534,33 +539,40 @@ namespace core {
             SceneAssetGeometry effectiveGeometry = mesh.geometry;
             SceneAssetTopology effectiveTopology = mesh.topology;
             std::vector<SceneAssetRenderAtom> effectiveRenderAtoms = mesh.renderAtoms;
+            core::package::ResourceResolveContext meshContext = sceneContext;
             if ((effectiveGeometry.positions.empty() || effectiveTopology.faces.empty()) &&
                 !mesh.resource.empty()) {
-                if (auto resolved = render::model::resolveModelAsset(mesh.resource, "model")) {
+                auto resolved = render::model::resolveModelAssetWithSource(
+                    mesh.resource, "model", sceneContext);
+                if (resolved && resolved->source.valid())
+                    meshContext = core::package::ResourceResolveContext::from(resolved->source);
+                if (resolved) {
+                    const auto& resolvedModel = resolved->asset;
                     const render::model::ModelSectionData* resolvedSection = nullptr;
-                    if (const auto sit = resolved->models.find(mesh.sectionIndex);
-                        sit != resolved->models.end()) {
+                    if (const auto sit = resolvedModel.models.find(mesh.sectionIndex);
+                        sit != resolvedModel.models.end()) {
                         resolvedSection = &sit->second;
-                    } else if (!resolved->models.empty()) {
-                        resolvedSection = &resolved->models.begin()->second;
+                    } else if (!resolvedModel.models.empty()) {
+                        resolvedSection = &resolvedModel.models.begin()->second;
                     }
                     const render::model::GeometryData* resolvedGeometry = nullptr;
                     const render::model::TopologyData* resolvedTopology = nullptr;
                     if (resolvedSection) {
-                        if (const auto pit = resolved->passthroughs.find(
+                        if (const auto pit = resolvedModel.passthroughs.find(
                                 resolvedSection->passthroughGPId);
-                            pit != resolved->passthroughs.end()) {
-                            const auto git = resolved->geometries.find(pit->second.geometryId);
-                            const auto tit = resolved->topologies.find(pit->second.topologyId);
-                            if (git != resolved->geometries.end() &&
-                                tit != resolved->topologies.end()) {
+                            pit != resolvedModel.passthroughs.end()) {
+                            const auto git = resolvedModel.geometries.find(pit->second.geometryId);
+                            const auto tit = resolvedModel.topologies.find(pit->second.topologyId);
+                            if (git != resolvedModel.geometries.end() &&
+                                tit != resolvedModel.topologies.end()) {
                                 resolvedGeometry = &git->second;
                                 resolvedTopology = &tit->second;
                             }
                         }
-                    } else if (!resolved->geometries.empty() && !resolved->topologies.empty()) {
-                        resolvedGeometry = &resolved->geometries.begin()->second;
-                        resolvedTopology = &resolved->topologies.begin()->second;
+                    } else if (!resolvedModel.geometries.empty() &&
+                               !resolvedModel.topologies.empty()) {
+                        resolvedGeometry = &resolvedModel.geometries.begin()->second;
+                        resolvedTopology = &resolvedModel.topologies.begin()->second;
                     }
                     if (resolvedGeometry && resolvedTopology) {
                         effectiveGeometry.vertexCount = resolvedGeometry->vertexCount;
@@ -644,29 +656,38 @@ namespace core {
             // Per-atom materials: resource paths resolve through the neutral material provider
             // first, otherwise the descriptor's inline entries are used at the same index.
             std::vector<SceneAssetMaterial> effectiveAtomMaterials;
+            std::vector<core::package::ResourceResolveContext> effectiveMaterialContexts;
             const size_t atomMaterialCount =
                 std::max(mesh.atomMaterials.size(), mesh.materialResources.size());
             effectiveAtomMaterials.reserve(atomMaterialCount);
+            effectiveMaterialContexts.reserve(atomMaterialCount);
             for (size_t i = 0; i < atomMaterialCount; ++i) {
-                std::optional<SceneAssetMaterial> resolved;
+                std::optional<core::ResolvedMaterialAsset> resolved;
                 if (i < mesh.materialResources.size() && !mesh.materialResources[i].empty()) {
-                    resolved = resolveMaterialAsset(mesh.materialResources[i], "material");
+                    resolved = resolveMaterialAssetWithSource(
+                        mesh.materialResources[i], "material", meshContext);
                 }
-                if (resolved) effectiveAtomMaterials.push_back(std::move(*resolved));
-                else if (i < mesh.atomMaterials.size())
+                core::package::ResourceResolveContext materialContext = meshContext;
+                if (resolved) {
+                    if (resolved->source.valid())
+                        materialContext = core::package::ResourceResolveContext::from(resolved->source);
+                    effectiveAtomMaterials.push_back(std::move(resolved->asset));
+                } else if (i < mesh.atomMaterials.size()) {
                     effectiveAtomMaterials.push_back(mesh.atomMaterials[i]);
-                else
+                    if (mesh.atomMaterials[i].resolvedSource.valid())
+                        materialContext = core::package::ResourceResolveContext::from(
+                            mesh.atomMaterials[i].resolvedSource);
+                } else {
                     effectiveAtomMaterials.emplace_back(); // preserve slot index for later atoms
-            }
-            if (m_renderer) {
-                for (const auto& am : effectiveAtomMaterials)
-                    for (const auto& [textureName, path] : am.textures)
-                        if (!path.empty()) m_renderer->loadTexture(path);
+                }
+                effectiveMaterialContexts.push_back(std::move(materialContext));
             }
 
             std::vector<MeshInstance::AtomMaterial> atomMaterials;
             atomMaterials.reserve(effectiveAtomMaterials.size());
-            for (const auto& am : effectiveAtomMaterials) {
+            for (size_t i = 0; i < effectiveAtomMaterials.size(); ++i) {
+                const auto& am = effectiveAtomMaterials[i];
+                const auto& materialContext = effectiveMaterialContexts[i];
                 MeshInstance::AtomMaterial out;
                 out.templateHash = am.templateHash;
                 out.shader = am.shader;
@@ -677,6 +698,21 @@ namespace core {
                 out.alphaRef = am.alphaRef;
                 out.colorPass = am.colorPass;
                 out.materialNameHash = am.name.raw_hash();
+                out.dependencyContext = materialContext;
+                out.textureSources.reserve(am.textures.size());
+                for (const auto& [textureName, path] : am.textures) {
+                    core::package::ResourceIdentity identity;
+                    if (!path.empty()) {
+                        if (m_renderer) {
+                            identity = m_renderer->ensureTexture(path, materialContext);
+                        } else if (auto resolved = core::package::resolveActiveResource(
+                                       path, "texture", materialContext);
+                                   resolved.found()) {
+                            identity = resolved.identity;
+                        }
+                    }
+                    out.textureSources.emplace_back(textureName, std::move(identity));
+                }
                 atomMaterials.push_back(std::move(out));
             }
 
@@ -1044,6 +1080,30 @@ namespace core {
         return nullptr;
     }
 
+    GameObject* Scene::spawnAsset(const std::string& path, math::Vector3 position,
+                                  math::Quaternion rotation) const {
+        if (path.empty()) return nullptr;
+        if (const auto* pathLoader =
+                SceneAssetLoaderRegistry::instance().findPathUnitAssetLoader()) {
+            if (auto asset = (*pathLoader)(*this, path, position, rotation)) {
+                if (!asset->resolvedSource.valid()) {
+                    auto resolved = core::package::resolveActiveResource(
+                        path, asset->kind == SceneAssetKind::Scene ? "scene" : "model", {});
+                    if (resolved.found()) asset->resolvedSource = resolved.identity;
+                }
+                if (!asset->entities.empty())
+                    return applySceneAssetEntity(asset->entities.front(), *asset, false);
+                auto unit = std::make_shared<GameObject>(rotation, position, Idstring(path));
+                m_units->addUnit(unit);
+                return unit.get();
+            }
+        }
+        // Explicit URIs must not be hashed as legacy paths: a missing resource is a
+        // controlled miss, not a lookup of the full URI string.
+        if (core::package::hasMountScheme(path)) return nullptr;
+        return spawnAsset(Idstring(path), position, rotation);
+    }
+
     void Scene::applyMaterialOverride(GameObject& unit, uint64_t overridePathHash) const {
         if (overridePathHash == 0 || unit.lastMaterialOverride() == overridePathHash) return;
         const auto matByName = parseMaterialConfig(overridePathHash);
@@ -1061,8 +1121,19 @@ namespace core {
                 am.intensity = it->second.intensity;
                 am.alphaRef = it->second.alphaRef;
                 am.colorPass = it->second.colorPass;
-                for (const auto& [textureName, path] : am.textures)
-                    if (!path.empty() && m_renderer) m_renderer->loadTexture(path);
+                am.dependencyContext = core::package::ResourceResolveContext{};
+                am.textureSources.clear();
+                for (const auto& [textureName, path] : am.textures) {
+                    core::package::ResourceIdentity identity;
+                    if (!path.empty()) {
+                        if (m_renderer) identity = m_renderer->ensureTexture(path, {});
+                        else if (auto resolved = core::package::resolveActiveResource(
+                                     path, "texture", {});
+                                 resolved.found())
+                            identity = resolved.identity;
+                    }
+                    am.textureSources.emplace_back(textureName, std::move(identity));
+                }
             }
         }
     }
@@ -1070,6 +1141,11 @@ namespace core {
     void Scene::load(const std::string &path, bool b) const {
         if (const auto* loader = SceneAssetLoaderRegistry::instance().findSceneAssetLoader()) {
             if (auto asset = loader->loadSceneAsset(*this, path, b)) {
+                if (!asset->resolvedSource.valid()) {
+                    auto resolved = core::package::resolveActiveResource(
+                        path, asset->kind == SceneAssetKind::Scene ? "scene" : "model", {});
+                    if (resolved.found()) asset->resolvedSource = resolved.identity;
+                }
                 applySceneAsset(*asset, asset->kind == SceneAssetKind::Scene);
                 return;
             }
@@ -1555,6 +1631,8 @@ namespace core {
                     material.flags = &am.flags;
                     material.legacyTemplateHash = am.templateHash;
                     material.textures = &am.textures;
+                    material.textureSources = &am.textureSources;
+                    material.dependencyContext = am.dependencyContext;
                     material.params = &am.params;
                     material.intensity = am.intensity;
                     material.alphaRef = am.alphaRef;

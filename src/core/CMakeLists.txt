@@ -1,5 +1,3 @@
-cmake_minimum_required(VERSION 3.13)
-
 add_library(${PROJECT_NAME}.Core SHARED
         Math/Vector3.hpp
         Math/Vector3.cpp
@@ -34,10 +32,16 @@ add_library(${PROJECT_NAME}.Core SHARED
         Package/MappedFile.cpp
         Package/MappedFile.h
         Package/IPackageSource.hpp
+        Package/ResourceUri.hpp
+        Package/ResourceUri.cpp
+        Package/ResourceIdentity.hpp
+        Package/ResourceIdentity.cpp
         Package/DirectoryPackageSource.hpp
         Package/DirectoryPackageSource.cpp
         Package/MountManager.hpp
         Package/MountManager.cpp
+        ResourceResolver.hpp
+        ResourceResolver.cpp
         Package/GameDiscovery.hpp
         Package/GameDiscovery.cpp
         Package/IGameMount.hpp

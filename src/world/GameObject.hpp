@@ -5,6 +5,7 @@
 #include "render/AnimationStateMachine.hpp"
 #include "core/Idstring.hpp"
 #include "core/MaterialParam.hpp"
+#include "core/Package/ResourceIdentity.hpp"
 #include "render/Mesh.hpp"
 #include "render/Model/ModelAsset.hpp"
 #include "render/Skeleton.hpp"
@@ -46,6 +47,12 @@ struct MeshInstance {
         float alphaRef = 0.5f;
         bool colorPass = true;
         uint64_t materialNameHash = 0;
+        // Resolved texture identities (parallel slot set, keyed by slot name). The
+        // original `textures` path strings stay untouched for compatibility; the
+        // renderer uses these identities for GPU cache keys and material-instance keys.
+        std::vector<std::pair<std::string, core::package::ResourceIdentity>> textureSources;
+        // Parent mount context for resolving relative texture paths at draw/load time.
+        core::package::ResourceResolveContext dependencyContext;
     };
     std::vector<AtomMaterial> atomMaterials;
 

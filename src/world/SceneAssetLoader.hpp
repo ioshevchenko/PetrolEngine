@@ -33,6 +33,12 @@ namespace core {
     // falling back to this loader's descriptor loadUnitAsset callback.
     using SceneAssetSpawnFn =
         std::function<GameObject*(const Scene&, Idstring, math::Vector3, math::Quaternion)>;
+    // Path-based spawn callback used for string asset paths (for example
+    // "mount://hl2/models/props_c17/oildrum001"). Kept separate from the legacy
+    // Idstring callback so existing loader structs stay source-compatible.
+    using ScenePathUnitAssetFn =
+        std::function<std::optional<SceneAsset>(const Scene&, const std::string&,
+                                               math::Vector3, math::Quaternion)>;
 
     // Neutral loader registration record. Runtime modules register one entry under a stable
     // id instead of overwriting process-global hook variables.
@@ -66,16 +72,49 @@ namespace core {
         }
 
         bool unregisterLoader(std::string_view id) {
+            bool removed = false;
             for (auto it = m_loaders.begin(); it != m_loaders.end(); ++it) {
                 if (std::string_view(it->id) == id) {
                     m_loaders.erase(it);
+                    removed = true;
+                    break;
+                }
+            }
+            if (unregisterPathUnitAssetLoader(id)) removed = true;
+            return removed;
+        }
+
+        void clear() { m_loaders.clear(); m_pathUnitLoaders.clear(); }
+
+        void registerPathUnitAssetLoader(std::string_view id, ScenePathUnitAssetFn loader,
+                                         int priority = 0) {
+            if (id.empty() || !loader) return;
+            for (auto& existing : m_pathUnitLoaders) {
+                if (std::string_view(existing.id) == id) {
+                    existing = {std::string(id), priority, std::move(loader)};
+                    return;
+                }
+            }
+            m_pathUnitLoaders.push_back({std::string(id), priority, std::move(loader)});
+        }
+
+        bool unregisterPathUnitAssetLoader(std::string_view id) {
+            for (auto it = m_pathUnitLoaders.begin(); it != m_pathUnitLoaders.end(); ++it) {
+                if (std::string_view(it->id) == id) {
+                    m_pathUnitLoaders.erase(it);
                     return true;
                 }
             }
             return false;
         }
 
-        void clear() { m_loaders.clear(); }
+        [[nodiscard]] const ScenePathUnitAssetFn* findPathUnitAssetLoader() const {
+            const PathLoader* best = nullptr;
+            for (const auto& loader : m_pathUnitLoaders) {
+                if (!best || loader.priority > best->priority) best = &loader;
+            }
+            return best ? &best->loader : nullptr;
+        }
 
         [[nodiscard]] const SceneAssetLoader* findLoader(std::string_view id) const {
             for (const auto& loader : m_loaders) {
@@ -121,7 +160,14 @@ namespace core {
             return best;
         }
 
+        struct PathLoader {
+            std::string id;
+            int priority = 0;
+            ScenePathUnitAssetFn loader;
+        };
+
         std::vector<SceneAssetLoader> m_loaders;
+        std::vector<PathLoader> m_pathUnitLoaders;
     };
 
     inline SceneAssetLoaderRegistry& sceneAssetLoaders() {

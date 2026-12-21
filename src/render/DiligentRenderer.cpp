@@ -11,10 +11,17 @@
 #include "DDSParser.hpp"
 #include "TextureAssetProvider.hpp"
 #include "NativeWindow.hpp"
+#if D3D11_SUPPORTED
 #include "EngineFactoryD3D11.h"
+#elif VULKAN_SUPPORTED
+#include "EngineFactoryVk.h"
+#endif
 #include "../../third_party/DiligentCore/Graphics/GraphicsTools/interface/MapHelper.hpp"
 #include "core/Manager/PackageManager.hpp"
 #include "core/Math/Hash64.hpp"
+#include "core/ResourceResolver.hpp"
+#include "core/Package/IPackageSource.hpp"
+#include "core/Package/ResourceUri.hpp"
 #include "Shader/ShaderManager.hpp"
 // Shared GUI Constants layout — same header the quad shaders #include, so the CPU
 // struct can't drift from the GPU cbuffer.
@@ -108,11 +115,20 @@ namespace render {
         Diligent::NativeWindow diligentWindow = getNativeWindow(window);
         Diligent::SwapChainDesc SCDesc;
 
+#if D3D11_SUPPORTED
         Diligent::EngineD3D11CreateInfo EngineCI;
         Diligent::IEngineFactoryD3D11 *pFactoryD3D11 = Diligent::LoadAndGetEngineFactoryD3D11();
         pFactoryD3D11->CreateDeviceAndContextsD3D11(EngineCI, &m_pDevice, &m_pImmediateContext);
         pFactoryD3D11->CreateSwapChainD3D11(m_pDevice, m_pImmediateContext, SCDesc, Diligent::FullScreenModeDesc{},
                                             diligentWindow, &m_pSwapChain);
+#elif VULKAN_SUPPORTED
+        Diligent::EngineVkCreateInfo EngineCI;
+        Diligent::IEngineFactoryVk *pFactoryVk = Diligent::GetEngineFactoryVk();
+        pFactoryVk->CreateDeviceAndContextsVk(EngineCI, &m_pDevice, &m_pImmediateContext);
+        pFactoryVk->CreateSwapChainVk(m_pDevice, m_pImmediateContext, SCDesc, diligentWindow, &m_pSwapChain);
+#else
+#error "Neither D3D11 nor Vulkan backend is enabled"
+#endif
         publishActive(this);
     }
 
@@ -268,7 +284,7 @@ namespace render {
 
             if (glyph->texturePath != currentTexture) {
                 flushBatch();
-                auto texView = m_TextureManager.get(glyph->texturePath);
+                auto* texView = lookupTextureView(glyph->texturePath);
                 if (!texView) continue;
                 textPSO->srb->GetVariableByName(Diligent::SHADER_TYPE_PIXEL, "diffuse_texture")->Set(texView);
                 m_pImmediateContext->CommitShaderResources(
@@ -440,7 +456,7 @@ namespace render {
         return buf;
     }
 
-    std::string DiligentRenderer::materialPSOKey(const MaterialDrawData& material) const {
+    std::string DiligentRenderer::materialPSOKey(const MaterialDrawData& material) {
         if (!material.shader.empty()) {
             std::string key = "shader:";
             key += material.shader;
@@ -456,6 +472,28 @@ namespace render {
             return key;
         }
         return "legacy:" + hexHash(material.legacyTemplateHash);
+    }
+
+    const core::package::ResourceIdentity* DiligentRenderer::textureIdentityForSlot(
+        const MaterialDrawData& material, std::string_view slot) const {
+        if (!material.textureSources) return nullptr;
+        for (const auto& [name, identity] : *material.textureSources) {
+            if (name == slot && identity.valid()) return &identity;
+        }
+        return nullptr;
+    }
+
+    std::string DiligentRenderer::textureCacheKeyForSlot(const MaterialDrawData& material,
+                                                         std::string_view slot,
+                                                         const std::string& path) const {
+        if (const auto* identity = textureIdentityForSlot(material, slot))
+            return identity->cacheKey();
+        if (!path.empty()) {
+            auto resolved = core::package::resolveActiveResource(
+                path, "texture", material.dependencyContext);
+            if (resolved.found()) return resolved.identity.cacheKey();
+        }
+        return path;
     }
 
     std::string DiligentRenderer::materialInstanceKey(const std::string& psoKey,
@@ -474,7 +512,23 @@ namespace render {
             auto textures = *material.textures;
             std::sort(textures.begin(), textures.end());
             for (const auto& [slot, path] : textures) {
-                key += "|t:"; key += slot; key += '='; key += path;
+                key += "|t:"; key += slot; key += '=';
+                const core::package::ResourceIdentity* identity = nullptr;
+                if (material.textureSources) {
+                    for (const auto& [name, candidate] : *material.textureSources) {
+                        if (name == slot && candidate.valid()) {
+                            identity = &candidate;
+                            break;
+                        }
+                    }
+                }
+                if (identity) {
+                    key += identity->cacheKey();
+                } else {
+                    auto resolved = core::package::resolveActiveResource(
+                        path, "texture", material.dependencyContext);
+                    key += resolved.found() ? resolved.identity.cacheKey() : path;
+                }
             }
         }
         if (material.params) {
@@ -491,6 +545,11 @@ namespace render {
             }
         }
         return key;
+    }
+
+    std::string DiligentRenderer::materialInstanceKeyFor(const MaterialDrawData& material,
+                                                         bool skinned) {
+        return materialInstanceKey(materialPSOKey(material), material, skinned);
     }
 
     Diligent::ITextureView* DiligentRenderer::fallbackTextureView(shader::TextureFallback fallback) const {
@@ -700,7 +759,8 @@ namespace render {
                             if (!kw || path.empty()) continue;
                             if (lname.find(kw) == std::string::npos) continue;
                             hadPath = true;
-                            bind = m_TextureManager.get(path);
+                            bind = lookupTextureView(
+                                textureCacheKeyForSlot(material, slot, path));
                             break;
                         }
                         if (!bind) {
@@ -764,7 +824,8 @@ namespace render {
                     }
                     Diligent::ITextureView* view = nullptr;
                     if (path && !path->empty()) {
-                        view = m_TextureManager.get(*path);
+                        view = lookupTextureView(
+                            textureCacheKeyForSlot(material, matchedSlot->slot, *path));
                         if (!view) complete = false;
                     }
                     if (!view) view = fallbackTextureView(matchedSlot->fallback);
@@ -921,90 +982,162 @@ namespace render {
         m_pSwapChain->Present();
     }
 
-    void DiligentRenderer::loadTexture(const std::string &path) {
-        if (m_TextureManager.get(path)) {
-            const auto providerIt = m_providerTextureGenerations.find(path);
-            if (providerIt == m_providerTextureGenerations.end()) return;
-            if (providerIt->second == render::textureAssetProviderGeneration()) return;
+    std::string DiligentRenderer::textureKeyForLookup(const std::string& keyOrPath) const {
+        if (m_TextureManager.get(keyOrPath)) return keyOrPath;
+        if (const auto it = m_textureAliases.find(keyOrPath); it != m_textureAliases.end()) {
+            if (m_TextureManager.get(it->second)) return it->second;
+        }
+        auto resolved = core::package::resolveActiveResource(keyOrPath, "texture", {});
+        if (resolved.found()) {
+            const std::string key = resolved.identity.cacheKey();
+            if (m_TextureManager.get(key)) return key;
+        }
+        return keyOrPath;
+    }
+
+    Diligent::ITextureView* DiligentRenderer::lookupTextureView(const std::string& key) const {
+        if (const auto* view = m_TextureManager.get(key))
+            return const_cast<Diligent::ITextureView*>(view);
+        if (const auto it = m_textureAliases.find(key); it != m_textureAliases.end()) {
+            if (const auto* view = m_TextureManager.get(it->second))
+                return const_cast<Diligent::ITextureView*>(view);
+        }
+        return nullptr;
+    }
+
+    core::package::ResourceIdentity DiligentRenderer::ensureTextureInternal(
+            const std::string& path,
+            const core::package::ResourceResolveContext& context,
+            const core::package::ResourceIdentity* expected,
+            bool aliasLegacyPath) {
+        using namespace core::package;
+        if (path.empty()) return {};
+
+        const bool explicitUri = hasMountScheme(path);
+        ResourceIdentity identity = (expected && expected->valid()) ? *expected : ResourceIdentity{};
+        ResolvedResource mountResolution;
+        if (!identity.valid()) {
+            mountResolution = resolveActiveResource(path, "texture", context);
+            if (mountResolution.found()) identity = mountResolution.identity;
+        } else if (!mountResolution.found()) {
+            // Resolve again by canonical URI to recover the owning source for raw reads.
+            mountResolution = resolveActiveResource(identity.canonicalUri(), "texture", {});
+            if (!mountResolution.found()) {
+                mountResolution = resolveActiveResourceByHash(
+                    identity.pathHash, identity.extHash,
+                    ResourceResolveContext::from(identity));
+                if (mountResolution.found() &&
+                    (mountResolution.identity.mountId != identity.mountId ||
+                     mountResolution.identity.generation != identity.generation))
+                    mountResolution = {};
+            }
+        }
+
+        auto invalidateIfStaleProvider = [&](const std::string& key) -> bool {
+            if (!m_TextureManager.get(key)) return false;
+            const auto providerIt = m_providerTextureGenerations.find(key);
+            if (providerIt == m_providerTextureGenerations.end()) {
+                ++m_textureCacheHitCount;
+                return true;
+            }
+            if (providerIt->second == render::textureAssetProviderGeneration()) {
+                ++m_textureCacheHitCount;
+                return true;
+            }
             // Provider/source epoch changed (unmount, remount or replaced resource):
             // drop the stale GPU view and let the provider path decide whether to upload
             // a fresh texture (or leave the path unresolved after unmount).
-            m_TextureManager.remove(path);
+            m_TextureManager.remove(key);
             m_providerTextureGenerations.erase(providerIt);
-            m_attemptedTextures.erase(path);
+            m_attemptedTextures.erase(key);
+            return false;
+        };
+
+        std::string cacheKey = identity.valid() ? identity.cacheKey() : path;
+        if (identity.valid() && invalidateIfStaleProvider(cacheKey)) {
+            if (aliasLegacyPath && cacheKey != path) m_textureAliases[path] = cacheKey;
+            return identity;
+        }
+        if (!identity.valid() && invalidateIfStaleProvider(path)) {
+            return {};
         }
 
-        auto *pm = core::manager::PackageManager::instance();
-        // Decode at most once. Failed/unsupported decodes never reach m_TextureManager, so
-        // without this they'd re-decode on every material apply (the menu char re-decoded
-        // _nm normals hundreds of times). Tested BEFORE read(), because the crate source no
-        // longer keeps inflated blobs alive on its own — a redundant read is now a redundant
-        // zlib pass over a whole texture, not a cache hit. Marked only once the bytes are
-        // actually there, so a call that lands before the package is loaded still retries.
-        if (m_attemptedTextures.contains(path)) return;
+        auto commitAlias = [&](const std::string& key) {
+            if (aliasLegacyPath && key != path) m_textureAliases[path] = key;
+        };
 
         // Resource-module CPU texture provider seam (for example C# mount built textures).
         // Provider textures are validated and uploaded through the same Diligent path below.
-        if (auto provided = render::resolveTextureAsset(path, "texture")) {
-            if (!m_pDevice || provided->width == 0 || provided->height == 0 ||
-                provided->pixels.empty()) {
-                std::printf("[render] loadTexture: '%s' invalid provided texture\n", path.c_str());
-                return;
+        if (auto provided = render::resolveTextureAssetWithSource(path, "texture", context)) {
+            if (provided->source.valid()) {
+                identity = provided->source;
+                cacheKey = identity.cacheKey();
+                if (invalidateIfStaleProvider(cacheKey)) {
+                    commitAlias(cacheKey);
+                    return identity;
+                }
             }
+            if (!m_pDevice || provided->asset.width == 0 || provided->asset.height == 0 ||
+                provided->asset.pixels.empty()) {
+                std::printf("[render] loadTexture: '%s' invalid provided texture\n", path.c_str());
+                return identity;
+            }
+            if (m_attemptedTextures.contains(cacheKey)) return identity;
             Diligent::TEXTURE_FORMAT fmt = Diligent::TEX_FORMAT_RGBA8_UNORM;
             uint32_t bytesPerPixel = 0;
             uint32_t rowPitch = 0;
             std::vector<uint8_t> converted;
-            const uint8_t* pixels = provided->pixels.data();
-            if (provided->format == "rgba8") {
+            const uint8_t* pixels = provided->asset.pixels.data();
+            if (provided->asset.format == "rgba8") {
                 fmt = Diligent::TEX_FORMAT_RGBA8_UNORM;
                 bytesPerPixel = 4;
-            } else if (provided->format == "bgra8") {
+            } else if (provided->asset.format == "bgra8") {
                 fmt = Diligent::TEX_FORMAT_BGRA8_UNORM;
                 bytesPerPixel = 4;
-            } else if (provided->format == "r8") {
+            } else if (provided->asset.format == "r8") {
                 fmt = Diligent::TEX_FORMAT_R8_UNORM;
                 bytesPerPixel = 1;
-            } else if (provided->format == "rgba32f") {
+            } else if (provided->asset.format == "rgba32f") {
                 fmt = Diligent::TEX_FORMAT_RGBA32_FLOAT;
                 bytesPerPixel = 16;
-            } else if (provided->format == "rgb8") {
+            } else if (provided->asset.format == "rgb8") {
                 // Diligent/D3D11 has no 24-bit RGB format; expand to RGBA8.
                 fmt = Diligent::TEX_FORMAT_RGBA8_UNORM;
-                const uint64_t expected = static_cast<uint64_t>(provided->width) *
-                                          provided->height * 3u;
-                if (provided->pixels.size() != expected) {
+                const uint64_t expectedBytes = static_cast<uint64_t>(provided->asset.width) *
+                                               provided->asset.height * 3u;
+                if (provided->asset.pixels.size() != expectedBytes) {
                     std::printf("[render] loadTexture: '%s' rgb8 size mismatch\n", path.c_str());
-                    return;
+                    return identity;
                 }
-                converted.resize(static_cast<size_t>(provided->width) *
-                                 provided->height * 4u);
-                for (size_t i = 0, j = 0; i < static_cast<size_t>(expected); i += 3, j += 4) {
-                    converted[j + 0] = provided->pixels[i + 0];
-                    converted[j + 1] = provided->pixels[i + 1];
-                    converted[j + 2] = provided->pixels[i + 2];
+                converted.resize(static_cast<size_t>(provided->asset.width) *
+                                 provided->asset.height * 4u);
+                for (size_t i = 0, j = 0; i < static_cast<size_t>(expectedBytes); i += 3, j += 4) {
+                    converted[j + 0] = provided->asset.pixels[i + 0];
+                    converted[j + 1] = provided->asset.pixels[i + 1];
+                    converted[j + 2] = provided->asset.pixels[i + 2];
                     converted[j + 3] = 255u;
                 }
                 pixels = converted.data();
                 bytesPerPixel = 4;
             } else {
                 std::printf("[render] loadTexture: '%s' unsupported provided format '%s'\n",
-                            path.c_str(), provided->format.c_str());
-                return;
+                            path.c_str(), provided->asset.format.c_str());
+                return identity;
             }
-            const uint64_t expected = static_cast<uint64_t>(provided->width) *
-                                      provided->height * bytesPerPixel;
-            if (provided->format != "rgb8" && provided->pixels.size() != expected) {
+            const uint64_t expectedBytes = static_cast<uint64_t>(provided->asset.width) *
+                                           provided->asset.height * bytesPerPixel;
+            if (provided->asset.format != "rgb8" &&
+                provided->asset.pixels.size() != expectedBytes) {
                 std::printf("[render] loadTexture: '%s' provided size mismatch\n", path.c_str());
-                return;
+                return identity;
             }
-            rowPitch = provided->width * bytesPerPixel;
+            rowPitch = provided->asset.width * bytesPerPixel;
 
             Diligent::TextureDesc texDesc;
             texDesc.Type = Diligent::RESOURCE_DIM_TEX_2D;
             texDesc.Format = fmt;
-            texDesc.Width = provided->width;
-            texDesc.Height = provided->height;
+            texDesc.Width = provided->asset.width;
+            texDesc.Height = provided->asset.height;
             texDesc.MipLevels = 1;
             texDesc.BindFlags = Diligent::BIND_SHADER_RESOURCE;
             texDesc.Usage = Diligent::USAGE_IMMUTABLE;
@@ -1020,28 +1153,58 @@ namespace render {
             m_pDevice->CreateTexture(texDesc, &texData, &pTexture);
             if (!pTexture) {
                 std::printf("[render] loadTexture: '%s' provided upload failed\n", path.c_str());
-                return;
+                return identity;
             }
             auto* srv = pTexture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
-            if (!srv) return;
-            m_attemptedTextures.insert(path);
-            m_providerTextureGenerations[path] = provided->generation;
-            m_TextureManager.add(path, Diligent::RefCntAutoPtr<Diligent::ITextureView>(srv));
-            return;
+            if (!srv) return identity;
+            m_attemptedTextures.insert(cacheKey);
+            m_providerTextureGenerations[cacheKey] = provided->asset.generation;
+            m_TextureManager.add(cacheKey, Diligent::RefCntAutoPtr<Diligent::ITextureView>(srv));
+            ++m_textureUploadCount;
+            commitAlias(cacheKey);
+            return identity;
         }
 
-        uint64_t path_hash = core::math::Hash64::hashString(path, 0);
-        uint64_t ext_hash = core::math::Hash64::hashString("texture", 0);
-        auto bytes = pm->read(path_hash, ext_hash);
-        if (!bytes || bytes->empty()) return; // still streaming; allow a later retry
-        m_attemptedTextures.insert(path);
+        // An explicit URI never falls back to a legacy path-hash lookup. Missing, disabled
+        // or invalid explicit mounts are controlled misses.
+        if (!identity.valid() && explicitUri) return {};
+
+        auto* pm = core::manager::PackageManager::instance();
+        // Decode at most once. Failed/unsupported decodes never reach m_TextureManager, so
+        // without this they'd re-decode on every material apply (the menu char re-decoded
+        // _nm normals hundreds of times). Tested BEFORE read(), because the crate source no
+        // longer keeps inflated blobs alive on its own — a redundant read is now a redundant
+        // zlib pass over a whole texture, not a cache hit. Marked only once the bytes are
+        // actually there, so a call that lands before the package is loaded still retries.
+        if (m_attemptedTextures.contains(cacheKey)) return identity;
+
+        std::optional<AssetData> bytes;
+        if (identity.valid()) {
+            if (mountResolution.found() && mountResolution.source) {
+                bytes = mountResolution.source->read(identity.pathHash, identity.extHash);
+                if (!bytes) {
+                    // The source claimed the resource but could not produce bytes. This may
+                    // be a decode/IO error or a provider-only entry; do not substitute a
+                    // different mount.
+                    return identity;
+                }
+            } else if (pm) {
+                bytes = pm->read(identity.pathHash, identity.extHash);
+            }
+        } else if (pm) {
+            const uint64_t pathHash = core::math::Hash64::hashString(path, 0);
+            const uint64_t extHash = core::math::Hash64::hashString("texture", 0);
+            bytes = pm->read(pathHash, extHash);
+        }
+        if (!bytes || bytes->empty()) return identity; // still streaming; allow a later retry
+        m_attemptedTextures.insert(cacheKey);
 
         auto dds = render::parseDDS(*bytes);
         if (!dds) {
             std::printf("[render] loadTexture: '%s' DDS parse failed\n", path.c_str());
-            return;
+            return identity;
         }
-        auto &pf = dds->pixelFormat;
+        auto& pf = dds->pixelFormat;
 
         Diligent::TEXTURE_FORMAT fmt;
         uint32_t rowPitch = 0;
@@ -1066,7 +1229,7 @@ namespace render {
                         "fourCC=%08x bpp=%u flags=%08x R=%08x G=%08x B=%08x A=%08x\n",
                         path.c_str(), pf.fourCC, pf.rgbBitCount, pf.flags,
                         pf.rBitMask, pf.gBitMask, pf.bBitMask, pf.aBitMask);
-            return;
+            return identity;
         }
 
         Diligent::TextureDesc TexDesc;
@@ -1094,13 +1257,37 @@ namespace render {
         Diligent::RefCntAutoPtr<Diligent::ITexture> pTexture;
         m_pDevice->CreateTexture(TexDesc, &texData, &pTexture);
 
-        auto *srv = pTexture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
-        m_TextureManager.add(path, Diligent::RefCntAutoPtr<Diligent::ITextureView>(srv));
+        auto* srv = pTexture->GetDefaultView(Diligent::TEXTURE_VIEW_SHADER_RESOURCE);
+        m_TextureManager.add(cacheKey, Diligent::RefCntAutoPtr<Diligent::ITextureView>(srv));
+        ++m_textureUploadCount;
+        commitAlias(cacheKey);
         if (renderDiagnosticsEnabled() && srv) {
             std::printf("[render] loadTexture: uploaded '%s' %ux%u from archive (%zu bytes)\n",
                         path.c_str(), dds->width, dds->height, bytes->size());
             std::fflush(stdout);
         }
+        return identity;
+    }
+
+    void DiligentRenderer::loadTexture(const std::string& path) {
+        (void)ensureTextureInternal(path, {}, nullptr, true);
+    }
+
+    void DiligentRenderer::loadTexture(const std::string& path,
+                                       const core::package::ResourceResolveContext& context) {
+        (void)ensureTextureInternal(path, context, nullptr, false);
+    }
+
+    void DiligentRenderer::loadTextureResolved(
+            const std::string& path, const core::package::ResourceIdentity& identity) {
+        (void)ensureTextureInternal(path, core::package::ResourceResolveContext::from(identity),
+                                    &identity, false);
+    }
+
+    core::package::ResourceIdentity DiligentRenderer::ensureTexture(
+            const std::string& path,
+            const core::package::ResourceResolveContext& context) {
+        return ensureTextureInternal(path, context, nullptr, false);
     }
 
     void DiligentRenderer::updateDynamicTexture(const std::string &name, int w, int h, const uint8_t *bgra) {
@@ -1150,8 +1337,9 @@ namespace render {
     void DiligentRenderer::drawBitmap(float x, float y, float w, float h, const std::string &texture,
                                       const core::Color &color, render::Rect rect, bool wrap, float rotation,
                                       const std::string& renderTemplate, BlendMode blend) {
-        auto texView = m_TextureManager.get(texture);
-        auto texSz = m_TextureManager.getSize(texture); // или через textureSize()
+        const std::string textureKey = textureKeyForLookup(texture);
+        auto texView = lookupTextureView(textureKey);
+        auto texSz = m_TextureManager.getSize(textureKey);
         float tw = texSz.x;
         float th = texSz.y;
 
@@ -1212,7 +1400,7 @@ namespace render {
     }
 
     core::math::Vector3 DiligentRenderer::textureSize(const std::string &path) {
-        return m_TextureManager.getSize(path);
+        return m_TextureManager.getSize(textureKeyForLookup(path));
     }
 
     void DiligentRenderer::captureScene() {
@@ -1260,7 +1448,7 @@ namespace render {
         m_pImmediateContext->SetPipelineState(blurBP->pso);
         blurBP->srb->GetVariableByName(Diligent::SHADER_TYPE_PIXEL, "g_Texture")->Set(srv);
 
-        auto maskView = maskTexture.empty() ? nullptr : m_TextureManager.get(maskTexture);
+        auto* maskView = maskTexture.empty() ? nullptr : lookupTextureView(maskTexture);
         if (maskView) {
             blurBP->srb->GetVariableByName(Diligent::SHADER_TYPE_PIXEL, "diffuse_texture")->Set(maskView);
         } else {

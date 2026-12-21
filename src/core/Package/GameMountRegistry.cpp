@@ -270,7 +270,13 @@ namespace core::package {
     bool GameMountRegistry::enableMount(std::string_view id, int priority) {
         std::lock_guard lock(m_mutex);
         const auto found = m_entries.find(id);
-        if (found == m_entries.end() || !activate(found->first, found->second, priority)) return false;
+        if (found == m_entries.end()) return false;
+        if (found->second.source) {
+            (void)m_manager.setPriority(found->first, priority);
+            m_settings.at(found->first).enabled = true;
+            return true;
+        }
+        if (!activate(found->first, found->second, priority)) return false;
         m_settings.at(found->first).enabled = true;
         return true;
     }

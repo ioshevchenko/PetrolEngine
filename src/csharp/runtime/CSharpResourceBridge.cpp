@@ -6,6 +6,9 @@
 #include <vector>
 
 #include "core/Math/Hash64.hpp"
+#include "core/Package/MountManager.hpp"
+#include "core/Package/ResourceUri.hpp"
+#include "core/manager/PackageManager.hpp"
 #include "render/Model/ModelLoader.hpp"
 #include "render/TextureAssetProvider.hpp"
 #include "world/MaterialAssetProvider.hpp"
@@ -28,6 +31,10 @@ namespace csharp {
             default:
                 return std::nullopt;
             }
+        }
+
+        uint64_t textHash(std::string_view text) {
+            return core::math::Hash64::hashString(std::string(text), 0);
         }
 
         std::optional<core::SceneAsset> tryOtherSceneAssetLoader(const core::Scene& scene,
@@ -59,30 +66,39 @@ namespace csharp {
             return std::nullopt;
         }
 
-        std::optional<render::model::ModelAsset> provideBuiltModel(std::string_view path,
-                                                                   std::string_view extension) {
-            return CSharpResourceBridge::instance().resolveModel(path, extension);
+        std::optional<render::model::ResolvedModelAsset> provideBuiltModel(
+            std::string_view path, std::string_view extension,
+            const core::package::ResourceResolveContext& context) {
+            auto resolved = CSharpResourceBridge::instance().resolveWithSource(
+                path, extension, ResourceType::Model, context);
+            if (!resolved || !resolved->resource.model) return std::nullopt;
+            return render::model::ResolvedModelAsset{*resolved->resource.model, resolved->identity};
         }
 
-        std::optional<core::SceneAssetMaterial> provideBuiltMaterial(std::string_view path,
-                                                                     std::string_view extension) {
-            auto resource = CSharpResourceBridge::instance().resolve(
-                path, extension, ResourceType::Material);
-            if (!resource || !resource->material) return std::nullopt;
-            return *resource->material;
+        std::optional<core::ResolvedMaterialAsset> provideBuiltMaterial(
+            std::string_view path, std::string_view extension,
+            const core::package::ResourceResolveContext& context) {
+            auto resolved = CSharpResourceBridge::instance().resolveWithSource(
+                path, extension, ResourceType::Material, context);
+            if (!resolved || !resolved->resource.material) return std::nullopt;
+            core::ResolvedMaterialAsset result{*resolved->resource.material, resolved->identity};
+            result.asset.resolvedSource = resolved->identity;
+            return result;
         }
 
-        std::optional<render::TextureAsset> provideBuiltTexture(std::string_view path,
-                                                                std::string_view extension) {
-            auto resource = CSharpResourceBridge::instance().resolve(
-                path, extension, ResourceType::Texture);
-            if (!resource || !resource->texture) return std::nullopt;
-            render::TextureAsset asset;
-            asset.width = resource->texture->width;
-            asset.height = resource->texture->height;
-            asset.format = resource->texture->format;
-            asset.pixels = resource->texture->pixels;
-            return asset;
+        std::optional<render::ResolvedTextureAsset> provideBuiltTexture(
+            std::string_view path, std::string_view extension,
+            const core::package::ResourceResolveContext& context) {
+            auto resolved = CSharpResourceBridge::instance().resolveWithSource(
+                path, extension, ResourceType::Texture, context);
+            if (!resolved || !resolved->resource.texture) return std::nullopt;
+            render::ResolvedTextureAsset result;
+            result.asset.width = resolved->resource.texture->width;
+            result.asset.height = resolved->resource.texture->height;
+            result.asset.format = resolved->resource.texture->format;
+            result.asset.pixels = resolved->resource.texture->pixels;
+            result.source = resolved->identity;
+            return result;
         }
 
         void applySpawnTransform(core::SceneAsset& asset, core::math::Vector3 position,
@@ -95,23 +111,10 @@ namespace csharp {
             }
         }
 
-        std::optional<core::SceneAssetMaterial> resolveMaterialByNameInSource(
-            CSharpPackageSource& source, uint64_t nameHash) {
-            if (nameHash == 0) return std::nullopt;
-            const uint64_t extHash = core::math::Hash64::hashString("material", 0);
-            for (const auto& ref : source.findByExtension(extHash)) {
-                auto resource = source.readResource(ref.path_hash, extHash);
-                if (resource && resource->type == ResourceType::Material &&
-                    resource->material && resource->material->name.raw_hash() == nameHash)
-                    return *resource->material;
-            }
-            return std::nullopt;
-        }
-
         std::optional<core::SceneAsset> makeModelUnitAsset(
-            CSharpPackageSource& source, core::Idstring id,
-            const render::model::ModelAsset& model, core::math::Vector3 position,
-            core::math::Quaternion rotation) {
+            CSharpResourceBridge& bridge, const render::model::ModelAsset& model,
+            const core::package::ResourceIdentity& modelSource, core::Idstring id,
+            core::math::Vector3 position, core::math::Quaternion rotation) {
             const render::model::ModelSectionData* section = nullptr;
             if (!model.models.empty()) section = &model.models.begin()->second;
             const render::model::GeometryData* geometry = nullptr;
@@ -137,6 +140,7 @@ namespace csharp {
 
             core::SceneAsset asset;
             asset.kind = core::SceneAssetKind::Unit;
+            asset.resolvedSource = modelSource;
             core::SceneAssetEntity entity;
             entity.id = id;
             entity.position = position;
@@ -172,13 +176,13 @@ namespace csharp {
             };
             auto appendAtomMaterial = [&](uint64_t nameHash) {
                 core::SceneAssetMaterial material;
-                // Dependencies are resolved from the mount that supplied the model first (and
-                // only), so an identically named material from another mount cannot win and
-                // unrelated mounts' lazy material loaders are not invoked.
-                if (auto resolved = resolveMaterialByNameInSource(source, nameHash))
-                    material = std::move(*resolved);
-                else if (nameHash != 0)
+                const auto context = core::package::ResourceResolveContext::from(modelSource);
+                if (auto resolved = bridge.resolveMaterialByName(nameHash, context)) {
+                    material = resolved->asset;
+                    material.resolvedSource = resolved->source;
+                } else if (nameHash != 0) {
                     material.name = core::Idstring(nameHash);
+                }
                 mesh.atomMaterials.push_back(std::move(material));
             };
             if (section) {
@@ -198,8 +202,6 @@ namespace csharp {
                     appendAtomMaterial(materialNameForAtom(materialId));
                 }
             } else {
-                // The neutral apply path synthesizes one whole-mesh render atom when no
-                // explicit atoms exist; keep the material array aligned with it.
                 uint64_t fallbackHash = 0;
                 if (!section) {
                     const auto matIt = model.materials.begin();
@@ -211,6 +213,17 @@ namespace csharp {
             asset.entities.push_back(std::move(entity));
             return asset;
         }
+
+        struct SourceView {
+            std::shared_ptr<CSharpPackageSource> source;
+            std::string mountId;
+            uint64_t generation = 0;
+            int priority = 0;
+            uint64_t sequence = 0;
+            bool enabled = true;
+            bool hasMountEvent = false;
+            size_t attachOrder = 0;
+        };
     }
 
     struct CSharpResourceBridge::Impl {
@@ -222,14 +235,49 @@ namespace csharp {
         std::vector<Entry> entries;
         bool loaderRegistered = false;
 
-        std::vector<std::shared_ptr<CSharpPackageSource>> activeSources() const {
-            std::lock_guard lock(mutex);
-            std::vector<std::shared_ptr<CSharpPackageSource>> sources;
-            sources.reserve(entries.size());
-            for (const auto& entry : entries) {
-                if (auto source = entry.source.lock()) sources.push_back(std::move(source));
+        std::vector<SourceView> snapshotSources() const {
+            std::vector<std::pair<std::shared_ptr<CSharpPackageSource>, size_t>> active;
+            {
+                std::lock_guard lock(mutex);
+                active.reserve(entries.size());
+                size_t order = 0;
+                for (const auto& entry : entries) {
+                    if (auto source = entry.source.lock())
+                        active.emplace_back(std::move(source), order);
+                    ++order;
+                }
             }
-            return sources;
+            std::vector<SourceView> views;
+            views.reserve(active.size());
+            for (auto& [source, order] : active) {
+                SourceView view;
+                view.source = source;
+                view.mountId = source->mountId();
+                view.generation = source->mountGeneration();
+                view.priority = source->mountPriority();
+                view.sequence = source->mountSequence();
+                view.enabled = source->mountEnabled();
+                view.hasMountEvent = source->hasMountEvent();
+                view.attachOrder = order;
+                views.push_back(std::move(view));
+            }
+            return views;
+        }
+
+        std::vector<SourceView> orderedSources() const {
+            auto views = snapshotSources();
+            std::erase_if(views, [](const SourceView& view) { return !view.enabled; });
+            std::stable_sort(views.begin(), views.end(),
+                             [](const SourceView& a, const SourceView& b) {
+                                 if (a.hasMountEvent && b.hasMountEvent) {
+                                     if (a.priority != b.priority) return a.priority > b.priority;
+                                     if (a.sequence != b.sequence) return a.sequence > b.sequence;
+                                     return a.attachOrder < b.attachOrder;
+                                 }
+                                 if (a.hasMountEvent != b.hasMountEvent) return a.hasMountEvent;
+                                 return a.attachOrder < b.attachOrder;
+                             });
+            return views;
         }
 
         std::size_t sourceCount() const {
@@ -239,6 +287,144 @@ namespace csharp {
                 if (!entry.source.expired()) ++count;
             }
             return count;
+        }
+
+        struct Outcome {
+            bool found = false;
+            bool claimedFailure = false;
+            BuiltResource resource;
+            core::package::ResourceIdentity identity;
+        };
+
+        Outcome resolvePath(std::string_view path, std::string_view extension,
+                            ResourceType expectedType,
+                            const core::package::ResourceResolveContext& context) const {
+            Outcome outcome;
+            bool explicitMount = false;
+            std::string localPath;
+            std::string mountId;
+            if (core::package::hasMountScheme(path)) {
+                const auto parsed = core::package::parseResourceUri(path);
+                if (!parsed.ok()) {
+                    outcome.claimedFailure = true;
+                    return outcome;
+                }
+                explicitMount = true;
+                mountId = parsed.uri->mountId;
+                localPath = parsed.uri->path;
+            } else {
+                localPath.assign(path);
+            }
+            if (localPath.empty() || extension.empty()) return outcome;
+
+            const uint64_t pathHash = textHash(localPath);
+            const uint64_t extHash = textHash(extension);
+
+            // When a real MountManager owns the active PackageManager, consult its
+            // global priority resolution first. This keeps C# providers consistent
+            // with raw/directory overlays mounted at a higher priority. Standalone
+            // bridge tests without PackageManager use the C# source ordering below.
+            std::optional<std::string> requiredMountId;
+            if (auto* packages = core::manager::PackageManager::instance()) {
+                if (auto* activeMounts = packages->mountManager()) {
+                    const auto globalResolution = activeMounts->resolve(path, extension, context);
+                    if (!globalResolution.found()) {
+                        if (globalResolution.status != core::package::ResourceResolveStatus::NotFound)
+                            outcome.claimedFailure = true;
+                        return outcome;
+                    }
+                    requiredMountId = globalResolution.identity.mountId;
+                }
+            }
+
+            auto trySource = [&](const SourceView& view) -> bool {
+                if (!view.enabled || !view.source) return false;
+                if (requiredMountId && view.mountId != *requiredMountId) return false;
+                if (!view.source->exists(pathHash, extHash)) return false;
+                if (!view.source->hasBuiltResource(pathHash, extHash, expectedType)) return false;
+                auto resource = view.source->readResource(pathHash, extHash);
+                if (!resource || resource->type != expectedType) {
+                    // The mount claimed the resource but decode/loading failed; do not
+                    // substitute an identically named resource from another mount.
+                    outcome.claimedFailure = true;
+                    return true;
+                }
+                outcome.found = true;
+                outcome.resource = std::move(*resource);
+                outcome.identity = core::package::ResourceIdentity{
+                    view.mountId, view.generation, localPath, pathHash, extHash, {}};
+                return true;
+            };
+
+            if (explicitMount) {
+                const auto views = snapshotSources();
+                const auto it = std::find_if(views.begin(), views.end(),
+                                             [&](const SourceView& view) {
+                                                 return view.mountId == (requiredMountId
+                                                     ? *requiredMountId : mountId);
+                                             });
+                if (it == views.end() || !it->enabled) {
+                    outcome.claimedFailure = true;
+                    return outcome;
+                }
+                (void)trySource(*it);
+                return outcome;
+            }
+
+            const auto views = orderedSources();
+            const std::string& parentMountId = context.parent.mountId;
+            const SourceView* parentView = nullptr;
+            if (!parentMountId.empty()) {
+                const auto it = std::find_if(views.begin(), views.end(),
+                                             [&](const SourceView& view) {
+                                                 return view.mountId == parentMountId;
+                                             });
+                if (it != views.end()) parentView = &*it;
+            }
+            if (parentView && trySource(*parentView)) return outcome;
+            for (const auto& view : views) {
+                if (parentView && &view == parentView) continue;
+                if (!parentMountId.empty() && view.mountId == parentMountId) continue;
+                if (trySource(view)) return outcome;
+            }
+            return outcome;
+        }
+
+        Outcome resolveByHash(uint64_t pathHash, uint64_t extHash, ResourceType expectedType,
+                              const core::package::ResourceResolveContext& context) const {
+            Outcome outcome;
+            if (pathHash == 0) return outcome;
+            const auto views = orderedSources();
+            auto tryView = [&](const SourceView& view) -> bool {
+                if (!view.enabled || !view.source) return false;
+                if (!view.source->hasBuiltResource(pathHash, extHash, expectedType)) return false;
+                auto resource = view.source->readResource(pathHash, extHash);
+                if (!resource || resource->type != expectedType) {
+                    outcome.claimedFailure = true;
+                    return true;
+                }
+                outcome.found = true;
+                outcome.resource = std::move(*resource);
+                outcome.identity = core::package::ResourceIdentity{
+                    view.mountId, view.generation, {}, pathHash, extHash, {}};
+                return true;
+            };
+            const std::string& parentMountId = context.parent.mountId;
+            const SourceView* parentView = nullptr;
+            if (!parentMountId.empty()) {
+                const auto it = std::find_if(views.begin(), views.end(),
+                                             [&](const SourceView& view) {
+                                                 return view.mountId == parentMountId;
+                                             });
+                if (it != views.end()) parentView = &*it;
+            }
+            if (parentView && tryView(*parentView)) return outcome;
+            for (const auto& view : views) {
+                if (parentView && &view == parentView) continue;
+                if (!parentMountId.empty() && view.mountId == parentMountId) continue;
+                if (tryView(view)) return outcome;
+            }
+            return outcome;
         }
     };
 
@@ -297,6 +483,16 @@ namespace csharp {
             return tryOtherUnitAssetLoader(scene, id, position, rotation);
         };
         core::SceneAssetLoaderRegistry::instance().registerLoader(std::move(loader));
+        core::SceneAssetLoaderRegistry::instance().registerPathUnitAssetLoader(
+            LoaderId,
+            [](const core::Scene&, const std::string& path, core::math::Vector3 position,
+               core::math::Quaternion rotation) -> std::optional<core::SceneAsset> {
+                auto asset = CSharpResourceBridge::instance().resolveUnitByPath(path);
+                if (!asset) return std::nullopt;
+                applySpawnTransform(*asset, position, rotation);
+                return asset;
+            },
+            BridgeLoaderPriority);
         render::model::registerModelAssetProvider(LoaderId, &provideBuiltModel,
                                                   BridgeLoaderPriority);
         render::registerTextureAssetProvider(LoaderId, &provideBuiltTexture, BridgeLoaderPriority);
@@ -321,96 +517,185 @@ namespace csharp {
 
     std::optional<BuiltResource> CSharpResourceBridge::resolve(std::string_view path,
                                                                ResourceType type) {
-        const auto extension = extensionFor(type);
-        if (!extension) return std::nullopt;
-        return resolve(path, *extension, type);
+        return resolve(path, type, {});
     }
 
-    std::optional<BuiltResource> CSharpResourceBridge::resolve(std::string_view path,
-                                                               std::string_view extension,
-                                                               ResourceType expectedType) {
+    std::optional<BuiltResource> CSharpResourceBridge::resolve(
+        std::string_view path, ResourceType type,
+        const core::package::ResourceResolveContext& context) {
+        const auto extension = extensionFor(type);
+        if (!extension) return std::nullopt;
+        return resolve(path, *extension, type, context);
+    }
+
+    std::optional<BuiltResource> CSharpResourceBridge::resolve(
+        std::string_view path, std::string_view extension, ResourceType expectedType) {
+        return resolve(path, extension, expectedType, {});
+    }
+
+    std::optional<BuiltResource> CSharpResourceBridge::resolve(
+        std::string_view path, std::string_view extension, ResourceType expectedType,
+        const core::package::ResourceResolveContext& context) {
+        auto resolved = resolveWithSource(path, extension, expectedType, context);
+        if (!resolved) return std::nullopt;
+        return std::move(resolved->resource);
+    }
+
+    std::optional<ResolvedBuiltResource> CSharpResourceBridge::resolveWithSource(
+        std::string_view path, std::string_view extension, ResourceType expectedType,
+        const core::package::ResourceResolveContext& context) {
         if (path.empty() || extension.empty()) return std::nullopt;
-        const uint64_t pathHash = core::math::Hash64::hashString(std::string(path), 0);
-        const uint64_t extHash = core::math::Hash64::hashString(std::string(extension), 0);
-        for (const auto& source : m_impl->activeSources()) {
-            if (!source->exists(pathHash, extHash)) continue;
-            auto resource = source->readResource(pathHash, extHash);
-            if (!resource || resource->type != expectedType) continue;
-            return resource;
-        }
-        return std::nullopt;
+        auto outcome = m_impl->resolvePath(path, extension, expectedType, context);
+        if (!outcome.found) return std::nullopt;
+        return ResolvedBuiltResource{std::move(outcome.resource), std::move(outcome.identity)};
     }
 
     std::optional<render::model::ModelAsset> CSharpResourceBridge::resolveModel(std::string_view path) {
-        return resolveModel(path, "model");
+        return resolveModel(path, "model", {});
     }
 
-    std::optional<render::model::ModelAsset> CSharpResourceBridge::resolveModel(std::string_view path,
-                                                                                 std::string_view extension) {
-        auto resource = resolve(path, extension, ResourceType::Model);
-        if (!resource || !resource->model) return std::nullopt;
-        return *resource->model;
+    std::optional<render::model::ModelAsset> CSharpResourceBridge::resolveModel(
+        std::string_view path, std::string_view extension) {
+        return resolveModel(path, extension, {});
+    }
+
+    std::optional<render::model::ModelAsset> CSharpResourceBridge::resolveModel(
+        std::string_view path, std::string_view extension,
+        const core::package::ResourceResolveContext& context) {
+        auto resolved = resolveWithSource(path, extension, ResourceType::Model, context);
+        if (!resolved || !resolved->resource.model) return std::nullopt;
+        return *resolved->resource.model;
     }
 
     std::optional<BuiltTexture> CSharpResourceBridge::resolveTexture(std::string_view path) {
-        auto resource = resolve(path, ResourceType::Texture);
-        if (!resource || !resource->texture) return std::nullopt;
-        return *resource->texture;
+        return resolveTexture(path, {});
     }
 
-    std::optional<core::SceneAssetMaterial>
-    CSharpResourceBridge::resolveMaterial(std::string_view path) {
-        auto resource = resolve(path, ResourceType::Material);
-        if (!resource || !resource->material) return std::nullopt;
-        return *resource->material;
+    std::optional<BuiltTexture> CSharpResourceBridge::resolveTexture(
+        std::string_view path, const core::package::ResourceResolveContext& context) {
+        auto resolved = resolveWithSource(path, "texture", ResourceType::Texture, context);
+        if (!resolved || !resolved->resource.texture) return std::nullopt;
+        return *resolved->resource.texture;
+    }
+
+    std::optional<core::SceneAssetMaterial> CSharpResourceBridge::resolveMaterial(std::string_view path) {
+        return resolveMaterial(path, {});
+    }
+
+    std::optional<core::SceneAssetMaterial> CSharpResourceBridge::resolveMaterial(
+        std::string_view path, const core::package::ResourceResolveContext& context) {
+        auto resolved = resolveWithSource(path, "material", ResourceType::Material, context);
+        if (!resolved || !resolved->resource.material) return std::nullopt;
+        auto material = *resolved->resource.material;
+        material.resolvedSource = resolved->identity;
+        return material;
     }
 
     std::optional<core::SceneAsset> CSharpResourceBridge::resolveScene(std::string_view path) {
-        auto resource = resolve(path, ResourceType::Scene);
-        if (!resource || !resource->scene) return std::nullopt;
-        return *resource->scene;
+        return resolveScene(path, {});
+    }
+
+    std::optional<core::SceneAsset> CSharpResourceBridge::resolveScene(
+        std::string_view path, const core::package::ResourceResolveContext& context) {
+        auto resolved = resolveWithSource(path, "scene", ResourceType::Scene, context);
+        if (!resolved || !resolved->resource.scene) return std::nullopt;
+        auto scene = *resolved->resource.scene;
+        scene.resolvedSource = resolved->identity;
+        return scene;
+    }
+
+    std::optional<core::ResolvedMaterialAsset> CSharpResourceBridge::resolveMaterialByName(
+        uint64_t nameHash, const core::package::ResourceResolveContext& context) {
+        if (nameHash == 0) return std::nullopt;
+        const uint64_t extHash = textHash("material");
+        const auto views = m_impl->orderedSources();
+
+        const std::string& parentMountId = context.parent.mountId;
+        const SourceView* parentView = nullptr;
+        if (!parentMountId.empty()) {
+            const auto it = std::find_if(views.begin(), views.end(),
+                                         [&](const SourceView& view) {
+                                             return view.mountId == parentMountId;
+                                         });
+            if (it != views.end()) parentView = &*it;
+        }
+        std::optional<core::ResolvedMaterialAsset> found;
+        auto search = [&](const SourceView& view) {
+            if (found || !view.enabled || !view.source) return;
+            for (const auto& ref : view.source->findByExtension(extHash)) {
+                if (!view.source->hasBuiltResource(ref.path_hash, extHash, ResourceType::Material))
+                    continue;
+                auto resource = view.source->readResource(ref.path_hash, extHash);
+                if (!resource || resource->type != ResourceType::Material ||
+                    !resource->material)
+                    continue;
+                if (resource->material->name.raw_hash() != nameHash) continue;
+                core::ResolvedMaterialAsset result{*resource->material, {}};
+                result.source = core::package::ResourceIdentity{
+                    view.mountId, view.generation, {}, ref.path_hash, extHash, {}};
+                result.asset.resolvedSource = result.source;
+                found = std::move(result);
+                return;
+            }
+        };
+        if (parentView) search(*parentView);
+        for (const auto& view : views) {
+            if (parentView && &view == parentView) continue;
+            if (!parentMountId.empty() && view.mountId == parentMountId) continue;
+            search(view);
+            if (found) break;
+        }
+        return found;
     }
 
     std::optional<core::SceneAsset> CSharpResourceBridge::resolveSceneByHash(uint64_t pathHash) {
         if (pathHash == 0) return std::nullopt;
-        const uint64_t extHash = core::math::Hash64::hashString("scene", 0);
-        for (const auto& source : m_impl->activeSources()) {
-            if (!source->exists(pathHash, extHash)) continue;
-            auto resource = source->readResource(pathHash, extHash);
-            if (!resource || resource->type != ResourceType::Scene || !resource->scene) continue;
-            return *resource->scene;
-        }
-        return std::nullopt;
+        const uint64_t extHash = textHash("scene");
+        auto outcome = m_impl->resolveByHash(pathHash, extHash, ResourceType::Scene, {});
+        if (!outcome.found || !outcome.resource.scene) return std::nullopt;
+        auto scene = *outcome.resource.scene;
+        scene.resolvedSource = outcome.identity;
+        return scene;
     }
 
     std::optional<core::SceneAsset> CSharpResourceBridge::resolveModelUnitByHash(
             uint64_t pathHash, core::Idstring id, core::math::Vector3 position,
             core::math::Quaternion rotation) {
         if (pathHash == 0) return std::nullopt;
-        const uint64_t extHash = core::math::Hash64::hashString("model", 0);
-        for (const auto& source : m_impl->activeSources()) {
-            if (!source->hasBuiltResource(pathHash, extHash, ResourceType::Model)) continue;
-            auto resource = source->readResource(pathHash, extHash);
-            if (!resource || resource->type != ResourceType::Model || !resource->model) continue;
-            return makeModelUnitAsset(*source, id, *resource->model, position, rotation);
-        }
-        return std::nullopt;
+        const uint64_t extHash = textHash("model");
+        auto outcome = m_impl->resolveByHash(pathHash, extHash, ResourceType::Model, {});
+        if (!outcome.found || !outcome.resource.model) return std::nullopt;
+        return makeModelUnitAsset(*this, *outcome.resource.model, outcome.identity, id,
+                                  position, rotation);
+    }
+
+    std::optional<core::SceneAsset> CSharpResourceBridge::resolveUnitByPath(std::string_view path) {
+        if (path.empty()) return std::nullopt;
+        if (auto scene = resolveScene(path)) return scene;
+        auto resolved = resolveWithSource(path, "model", ResourceType::Model, {});
+        if (!resolved || !resolved->resource.model) return std::nullopt;
+        return makeModelUnitAsset(*this, *resolved->resource.model, resolved->identity,
+                                  core::Idstring(std::string(path)), {}, {});
     }
 
     bool CSharpResourceBridge::hasSceneByHash(uint64_t pathHash) const {
         if (pathHash == 0) return false;
-        const uint64_t extHash = core::math::Hash64::hashString("scene", 0);
-        for (const auto& source : m_impl->activeSources()) {
-            if (source->hasBuiltResource(pathHash, extHash, ResourceType::Scene)) return true;
+        const uint64_t extHash = textHash("scene");
+        for (const auto& view : m_impl->orderedSources()) {
+            if (view.enabled && view.source &&
+                view.source->hasBuiltResource(pathHash, extHash, ResourceType::Scene))
+                return true;
         }
         return false;
     }
 
     bool CSharpResourceBridge::hasModelByHash(uint64_t pathHash) const {
         if (pathHash == 0) return false;
-        const uint64_t extHash = core::math::Hash64::hashString("model", 0);
-        for (const auto& source : m_impl->activeSources()) {
-            if (source->hasBuiltResource(pathHash, extHash, ResourceType::Model)) return true;
+        const uint64_t extHash = textHash("model");
+        for (const auto& view : m_impl->orderedSources()) {
+            if (view.enabled && view.source &&
+                view.source->hasBuiltResource(pathHash, extHash, ResourceType::Model))
+                return true;
         }
         return false;
     }

@@ -755,6 +755,33 @@ int main(int argc, char* argv[]) {
                     bridgedScene->entities[0].meshes[0].atomMaterials.size() == 1,
                 "Bridge scene descriptor did not match the C# built payload");
 
+        // Explicit mount:// URIs select the concrete C# mount and never fall back to
+        // another source. Resolved identity carries the real mount id/generation.
+        {
+            auto explicitResolved = bridge.resolveWithSource(
+                "mount://csharp-fixture/built/model", "model", csharp::ResourceType::Model);
+            require(explicitResolved && explicitResolved->resource.model &&
+                        explicitResolved->identity.mountId == "csharp-fixture" &&
+                        explicitResolved->identity.generation != 0 &&
+                        explicitResolved->identity.canonicalUri() ==
+                            "mount://csharp-fixture/built/model",
+                    "Explicit C# mount URI did not resolve the actual source identity");
+            require(!bridge.resolveModel("mount://unknown/built/model", "model") &&
+                        !bridge.resolveModel("mount://csharp-fixture/built/model_missing", "model") &&
+                        !bridge.resolve("mount://csharp-fixture//../built/model",
+                                        csharp::ResourceType::Model),
+                    "Explicit C# mount URI fell back or accepted an invalid/missing resource");
+            auto explicitScene = bridge.resolveScene("mount://csharp-fixture/built/scene");
+            require(explicitScene && explicitScene->resolvedSource.mountId == "csharp-fixture" &&
+                        explicitScene->resolvedSource.generation != 0,
+                    "Explicit scene URI did not carry its actual source identity");
+            core::Scene explicitSceneInstance;
+            explicitSceneInstance.load("mount://csharp-fixture/built/scene", false);
+            require(explicitSceneInstance.getUnits().size() == 1 &&
+                        explicitSceneInstance.getUnits().front()->getName().s() == "prop",
+                    "Scene::load did not accept an explicit mount:// scene URI");
+        }
+
         // Scene::load consumes the bridge through the neutral SceneAssetLoaderRegistry.
         {
             PhysicsMetadataProbe probe;

@@ -20,6 +20,10 @@ namespace core::manager {
         return m_source->format();
     }
 
+    package::MountManager* PackageManager::mountManager() const {
+        return dynamic_cast<package::MountManager*>(m_source.get());
+    }
+
     void PackageManager::load(uint64_t package_hash) {
         if (m_read_hook) m_read_hook();
         m_source->load(package_hash);

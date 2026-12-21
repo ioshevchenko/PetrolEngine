@@ -4,14 +4,18 @@
 
 namespace render::manager {
     void TextureManager::add(const std::string &path, Diligent::RefCntAutoPtr<Diligent::ITextureView> texture) {
-        m_texture_cache.insert(std::make_pair(path, texture));
-
+        if (!texture) return;
         const auto texInfo = texture->GetTexture()->GetDesc();
-
-        m_texture_size.insert(std::make_pair(path, core::math::Vector3(static_cast<float>(texInfo.Width), static_cast<float>(texInfo.Height), 0)));
+        m_texture_cache.insert_or_assign(path, texture);
+        m_texture_size.insert_or_assign(path, core::math::Vector3(static_cast<float>(texInfo.Width), static_cast<float>(texInfo.Height), 0));
     }
 
     Diligent::ITextureView* TextureManager::get(const std::string &path) {
+        const auto it = m_texture_cache.find(path);
+        return it != m_texture_cache.end() ? it->second.RawPtr() : nullptr;
+    }
+
+    const Diligent::ITextureView* TextureManager::get(const std::string &path) const {
         const auto it = m_texture_cache.find(path);
         return it != m_texture_cache.end() ? it->second.RawPtr() : nullptr;
     }
