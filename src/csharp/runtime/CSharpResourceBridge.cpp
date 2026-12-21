@@ -28,6 +28,8 @@ namespace csharp {
                 return "material";
             case ResourceType::Scene:
                 return "scene";
+            case ResourceType::Prefab:
+                return "prefab";
             default:
                 return std::nullopt;
             }
@@ -467,7 +469,7 @@ namespace csharp {
         };
         loader.loadSceneAsset = [](const core::Scene& scene, const std::string& path, bool loadObjects)
             -> std::optional<core::SceneAsset> {
-            if (auto asset = CSharpResourceBridge::instance().resolveScene(path)) return asset;
+            if (auto asset = CSharpResourceBridge::instance().resolveSceneAsset(path)) return asset;
             return tryOtherSceneAssetLoader(scene, path, loadObjects);
         };
         loader.loadUnitAsset = [](const core::Scene& scene, core::Idstring id,
@@ -598,10 +600,34 @@ namespace csharp {
     std::optional<core::SceneAsset> CSharpResourceBridge::resolveScene(
         std::string_view path, const core::package::ResourceResolveContext& context) {
         auto resolved = resolveWithSource(path, "scene", ResourceType::Scene, context);
-        if (!resolved || !resolved->resource.scene) return std::nullopt;
+        if (!resolved || !resolved->resource.scene)
+            return resolvePrefab(path, context);
         auto scene = *resolved->resource.scene;
         scene.resolvedSource = resolved->identity;
         return scene;
+    }
+
+    std::optional<core::SceneAsset> CSharpResourceBridge::resolvePrefab(std::string_view path) {
+        return resolvePrefab(path, {});
+    }
+
+    std::optional<core::SceneAsset> CSharpResourceBridge::resolvePrefab(
+        std::string_view path, const core::package::ResourceResolveContext& context) {
+        auto resolved = resolveWithSource(path, "prefab", ResourceType::Prefab, context);
+        if (!resolved || !resolved->resource.scene) return std::nullopt;
+        auto prefab = *resolved->resource.scene;
+        prefab.resolvedSource = resolved->identity;
+        return prefab;
+    }
+
+    std::optional<core::SceneAsset> CSharpResourceBridge::resolveSceneAsset(std::string_view path) {
+        return resolveSceneAsset(path, {});
+    }
+
+    std::optional<core::SceneAsset> CSharpResourceBridge::resolveSceneAsset(
+        std::string_view path, const core::package::ResourceResolveContext& context) {
+        if (auto scene = resolveScene(path, context)) return scene;
+        return resolvePrefab(path, context);
     }
 
     std::optional<core::ResolvedMaterialAsset> CSharpResourceBridge::resolveMaterialByName(

@@ -75,6 +75,20 @@ public sealed class InteractableProbeComponent : Component, IInteractable
     }
 }
 
+public sealed class PrefabProbeComponent : Component
+{
+    public string Label { get; set; } = string.Empty;
+    public int Value { get; set; }
+    public bool Started { get; private set; }
+    public int StartCount { get; private set; }
+
+    public override void OnStart()
+    {
+        Started = true;
+        StartCount++;
+    }
+}
+
 public sealed class SceneTestMode : GameMode
 {
     private const string ScenePath = "mount://scene-fixture/built/button_door";
@@ -104,6 +118,8 @@ public sealed class SceneTestMode : GameMode
     private int _physicsWait;
     private int _destroyEnters;
     private int _destroyExits;
+    private TimeSince _stageSince;
+    private TimeUntil _stageUntil;
 
     public override void OnStart()
     {
@@ -123,6 +139,11 @@ public sealed class SceneTestMode : GameMode
         });
         ComponentRegistry.Register<TriggerProbeComponent>("test.trigger_listener");
         ComponentRegistry.Register<InteractableProbeComponent>("test.interactable");
+        ComponentRegistry.Register<PrefabProbeComponent>("test.prefab_probe", (component, reader) =>
+        {
+            component.Label = reader.GetString("label");
+            component.Value = reader.GetInt("value");
+        });
         Engine.Log("scene test mode start");
     }
 
@@ -191,6 +212,8 @@ public sealed class SceneTestMode : GameMode
             return;
         case 10:
             if (++_physicsWait < 3) return;
+            Check((float)_stageSince > 0.1f, $"TimeSince did not advance: {(float)_stageSince}");
+            Check((bool)_stageUntil, "TimeUntil did not expire");
             Check(_triggerProbe!.Enters == 1, $"trigger enter count {_triggerProbe.Enters}");
             Check(_triggerProbe.Exits == 0, $"trigger exit count {_triggerProbe.Exits}");
             Check(_triggerProbe.LastOther == _triggerMover, "trigger enter reported wrong object");
@@ -323,6 +346,77 @@ public sealed class SceneTestMode : GameMode
             Check(Near(movedHit.Point, new Vec3(250f, 70f, 50f)),
                 $"moved door raycast point {movedHit.Point}");
         }
+
+        // Stage 3: prefabs (nested expansion, overrides, deferred activation, cycle guard),
+        // tags + fluent trace filtering, and game-time value types.
+        var leaf = Scene.Instantiate("mount://scene-fixture/built/prefab_leaf",
+            new InstantiateOptions
+            {
+                Position = new Vec3(1f, 2f, 3f),
+                StartEnabled = false,
+            });
+        Check(leaf is not null, "prefab Instantiate returned null");
+        if (leaf is not null)
+        {
+            Check(leaf.Objects.Count == 2, $"expected two prefab objects, got {leaf.Objects.Count}");
+            var rootProbe = leaf.Objects[0].GetComponent<PrefabProbeComponent>();
+            Check(rootProbe is not null && !rootProbe.Started,
+                "prefab OnStart fired before Activate");
+            Check(Near(leaf.Objects[0].Transform.Position, new Vec3(1f, 2f, 3f)),
+                "prefab Position option not applied");
+            leaf.Activate();
+            Check(rootProbe is { Started: true, StartCount: 1 },
+                "prefab OnStart did not run on Activate");
+        }
+
+        var nested = Scene.Instantiate("mount://scene-fixture/built/prefab_scene",
+            new InstantiateOptions
+            {
+                Position = new Vec3(0f, 5f, 0f),
+                Overrides = new Dictionary<string, object>
+                {
+                    ["label"] = "option_override",
+                },
+            });
+        Check(nested is not null, "nested prefab Instantiate returned null");
+        if (nested is not null)
+        {
+            Check(nested.Objects.Count == 3,
+                $"expected three nested prefab objects, got {nested.Objects.Count}");
+            var probes = nested.Objects.Select(obj => obj.GetComponent<PrefabProbeComponent>())
+                .Where(probe => probe is not null).Cast<PrefabProbeComponent>().ToArray();
+            Check(probes.Length == 3, $"expected three prefab probes, got {probes.Length}");
+            Check(probes.All(probe => probe.Label == "option_override"),
+                "InstantiateOptions.Overrides did not apply to nested prefab components");
+            Check(probes.Any(probe => probe.Value == 10) &&
+                  probes.Any(probe => probe.Value == 1) &&
+                  probes.Any(probe => probe.Value == 2),
+                "nested prefab LocalIds/components were not preserved");
+        }
+
+        var cycleFailed = false;
+        try
+        {
+            Scene.Instantiate("mount://scene-fixture/built/prefab_cycle_a");
+        }
+        catch (InvalidOperationException)
+        {
+            cycleFailed = true;
+        }
+        Check(cycleFailed, "prefab cycle was not reported as a controlled error");
+
+        _triggerMover.Tags.Add("player");
+        _interactButton!.Tags.Add("solid");
+        var filtered = Physics.Trace.Ray(new Vec3(0f, 0f, 50f), new Vec3(0f, 500f, 50f))
+            .WithAnyTags("solid")
+            .WithoutTags("player")
+            .Ignore(_kinematicDoor!)
+            .Run();
+        Check(filtered is not null && filtered.Value.GameObject == _interactButton,
+            "Physics.Trace did not filter ignored/tagged hits and continue to the next object");
+
+        _stageSince = Time.Now;
+        _stageUntil = Time.Now + 0.1f;
 
         _triggerMover.MoveKinematic(new Vec3(0f, -200f, 50f), Quat.Identity, 0.1f);
         _phase = 10;

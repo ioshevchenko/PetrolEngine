@@ -621,6 +621,7 @@ public enum SceneAssetKind
 {
     Unit = 0,
     Scene = 1,
+    Prefab = 2,
 }
 
 public enum SceneLightKind
@@ -1235,6 +1236,24 @@ public sealed class SceneComponentBuilder
         string Name, PropertyKind Kind, bool BoolValue, long Int64Value, float FloatValue,
         string StringValue, Vec3 Vec3Value, uint LocalId);
 
+    internal static PropertyEntry BoolEntry(string name, bool value) =>
+        new(name, PropertyKind.Bool, value, 0, 0f, string.Empty, default, 0);
+
+    internal static PropertyEntry IntEntry(string name, long value) =>
+        new(name, PropertyKind.Int64, false, value, 0f, string.Empty, default, 0);
+
+    internal static PropertyEntry FloatEntry(string name, float value) =>
+        new(name, PropertyKind.Float, false, 0, value, string.Empty, default, 0);
+
+    internal static PropertyEntry StringEntry(string name, string value) =>
+        new(name, PropertyKind.String, false, 0, 0f, value, default, 0);
+
+    internal static PropertyEntry Vec3Entry(string name, Vec3 value) =>
+        new(name, PropertyKind.Vec3, false, 0, 0f, string.Empty, value, 0);
+
+    internal static PropertyEntry EntityRefEntry(string name, EntityRef value) =>
+        new(name, PropertyKind.EntityRef, false, 0, 0f, string.Empty, default, value.LocalId);
+
     public string Type { get; set; }
     internal List<PropertyEntry> Properties { get; } = new();
 
@@ -1245,25 +1264,25 @@ public sealed class SceneComponentBuilder
     }
 
     public SceneComponentBuilder Set(string name, bool value) =>
-        Add(name, new PropertyEntry(name, PropertyKind.Bool, value, 0, 0f, string.Empty, default, 0));
+        Add(name, BoolEntry(name, value));
 
     public SceneComponentBuilder Set(string name, int value) =>
         Set(name, (long)value);
 
     public SceneComponentBuilder Set(string name, long value) =>
-        Add(name, new PropertyEntry(name, PropertyKind.Int64, false, value, 0f, string.Empty, default, 0));
+        Add(name, IntEntry(name, value));
 
     public SceneComponentBuilder Set(string name, float value) =>
-        Add(name, new PropertyEntry(name, PropertyKind.Float, false, 0, value, string.Empty, default, 0));
+        Add(name, FloatEntry(name, value));
 
     public SceneComponentBuilder Set(string name, string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        return Add(name, new PropertyEntry(name, PropertyKind.String, false, 0, 0f, value, default, 0));
+        return Add(name, StringEntry(name, value));
     }
 
     public SceneComponentBuilder Set(string name, Vec3 value) =>
-        Add(name, new PropertyEntry(name, PropertyKind.Vec3, false, 0, 0f, string.Empty, value, 0));
+        Add(name, Vec3Entry(name, value));
 
     public SceneComponentBuilder Set(string name, SceneEntityBuilder value)
     {
@@ -1272,8 +1291,7 @@ public sealed class SceneComponentBuilder
     }
 
     public SceneComponentBuilder Set(string name, EntityRef value) =>
-        Add(name, new PropertyEntry(name, PropertyKind.EntityRef, false, 0, 0f, string.Empty,
-            default, value.LocalId));
+        Add(name, EntityRefEntry(name, value));
 
     private SceneComponentBuilder Add(string name, PropertyEntry entry)
     {
@@ -1320,6 +1338,10 @@ public sealed class SceneEntityBuilder
     public List<SceneAnimationGroupBuilder> AnimationGroups { get; } = new();
     public List<SceneObjectAnimationBuilder> ObjectAnimations { get; } = new();
     public List<SceneComponentBuilder> Components { get; } = new();
+    // Optional nested prefab reference. Instantiation expands the referenced prefab in place of
+    // this entity (keeping this entity's transform and applying the overrides below).
+    public string PrefabUri { get; set; } = string.Empty;
+    internal List<SceneComponentBuilder.PropertyEntry> PrefabOverrides { get; } = new();
 
     public SceneEntityBuilder SetParent(SceneEntityBuilder parent)
     {
@@ -1333,6 +1355,81 @@ public sealed class SceneEntityBuilder
         var component = new SceneComponentBuilder(type);
         Components.Add(component);
         return component;
+    }
+
+    public SceneEntityBuilder SetPrefab(string prefabUri)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(prefabUri);
+        PrefabUri = prefabUri;
+        return this;
+    }
+
+    public SceneEntityBuilder Override(string name, bool value) =>
+        AddOverride(name, SceneComponentBuilder.BoolEntry(name, value));
+
+    public SceneEntityBuilder Override(string name, int value) =>
+        Override(name, (long)value);
+
+    public SceneEntityBuilder Override(string name, long value) =>
+        AddOverride(name, SceneComponentBuilder.IntEntry(name, value));
+
+    public SceneEntityBuilder Override(string name, float value) =>
+        AddOverride(name, SceneComponentBuilder.FloatEntry(name, value));
+
+    public SceneEntityBuilder Override(string name, string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return AddOverride(name, SceneComponentBuilder.StringEntry(name, value));
+    }
+
+    public SceneEntityBuilder Override(string name, Vec3 value) =>
+        AddOverride(name, SceneComponentBuilder.Vec3Entry(name, value));
+
+    public SceneEntityBuilder Override(string name, SceneEntityBuilder value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return Override(name, new EntityRef(value.LocalId));
+    }
+
+    public SceneEntityBuilder Override(string name, EntityRef value) =>
+        AddOverride(name, SceneComponentBuilder.EntityRefEntry(name, value));
+
+    public SceneEntityBuilder Override(string name, object? value)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        switch (value)
+        {
+        case bool b: return Override(name, b);
+        case int i: return Override(name, (long)i);
+        case long l: return Override(name, l);
+        case short s: return Override(name, (long)s);
+        case byte by: return Override(name, (long)by);
+        case float f: return Override(name, f);
+        case double d: return Override(name, (float)d);
+        case string text: return Override(name, text);
+        case Vec3 v: return Override(name, v);
+        case SceneEntityBuilder entity: return Override(name, entity);
+        case EntityRef entityRef: return Override(name, entityRef);
+        default:
+            throw new ArgumentException(
+                $"Unsupported prefab override type '{value?.GetType().Name ?? "null"}'.",
+                nameof(value));
+        }
+    }
+
+    private SceneEntityBuilder AddOverride(string name, SceneComponentBuilder.PropertyEntry entry)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        for (var i = 0; i < PrefabOverrides.Count; i++)
+        {
+            if (PrefabOverrides[i].Name == name)
+            {
+                PrefabOverrides[i] = entry;
+                return this;
+            }
+        }
+        PrefabOverrides.Add(entry);
+        return this;
     }
 
     internal EntityAdvancedSnapshot SnapshotAdvanced()
@@ -1428,6 +1525,8 @@ public sealed class SceneBuilder
 
     public SceneAssetKind Kind { get; set; } = SceneAssetKind.Scene;
     public string SourcePath { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Group { get; set; } = string.Empty;
     public List<MaterialBuilder> Materials { get; } = new();
     public List<SceneMaterialGroupBuilder> MaterialGroups { get; } = new();
     public List<SceneEntityBuilder> Entities { get; } = new();
@@ -1532,6 +1631,51 @@ public sealed class SceneBuilder
                 writer.Write(bone);
         }
         writer.Write(skin.SkinBlend);
+    }
+
+    private static void WriteProperty(BinaryWriter writer, SceneComponentBuilder.PropertyEntry property)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(property.Name);
+        ResourceWire.ValidateString(property.Name);
+        ResourceWire.WriteString(writer, property.Name);
+        writer.Write((byte)property.Kind);
+        switch (property.Kind)
+        {
+        case SceneComponentBuilder.PropertyKind.Bool:
+            writer.Write((byte)(property.BoolValue ? 1 : 0));
+            break;
+        case SceneComponentBuilder.PropertyKind.Int64:
+            writer.Write(property.Int64Value);
+            break;
+        case SceneComponentBuilder.PropertyKind.Float:
+            ResourceWire.RequireFinite(property.FloatValue, property.Name);
+            writer.Write(property.FloatValue);
+            break;
+        case SceneComponentBuilder.PropertyKind.String:
+            ResourceWire.ValidateString(property.StringValue);
+            ResourceWire.WriteString(writer, property.StringValue);
+            break;
+        case SceneComponentBuilder.PropertyKind.Vec3:
+            WriteVec3(writer, property.Vec3Value);
+            break;
+        case SceneComponentBuilder.PropertyKind.EntityRef:
+            writer.Write(property.LocalId);
+            break;
+        default:
+            throw new InvalidOperationException("Unknown scene component property kind.");
+        }
+    }
+
+    private static void ValidateProperty(SceneComponentBuilder.PropertyEntry property)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(property.Name);
+        ResourceWire.ValidateString(property.Name);
+        if (property.Kind == SceneComponentBuilder.PropertyKind.Float)
+            ResourceWire.RequireFinite(property.FloatValue, property.Name);
+        else if (property.Kind == SceneComponentBuilder.PropertyKind.Vec3)
+            ResourceWire.RequireFinite(property.Vec3Value, property.Name);
+        else if (property.Kind == SceneComponentBuilder.PropertyKind.String)
+            ResourceWire.ValidateString(property.StringValue);
     }
 
     private static void WriteEntity(BinaryWriter writer, SceneEntityBuilder entity,
@@ -1798,7 +1942,8 @@ public sealed class SceneBuilder
 
         // Optional trailing extension: localId/parentLocalId/component descriptors.
         // Older payloads without it keep localId = 0 and no components.
-        if (entity.LocalId != 0 || entity.ParentLocalId != 0 || entity.Components.Count != 0)
+        if (entity.LocalId != 0 || entity.ParentLocalId != 0 || entity.Components.Count != 0 ||
+            !string.IsNullOrEmpty(entity.PrefabUri) || entity.PrefabOverrides.Count != 0)
         {
             if (entity.Components.Count > ResourceWire.MaxSceneComponents)
                 throw new InvalidOperationException("Scene entity has too many components.");
@@ -1817,38 +1962,21 @@ public sealed class SceneBuilder
                 ResourceWire.WriteString(writer, component.Type);
                 writer.Write((uint)component.Properties.Count);
                 foreach (var property in component.Properties)
-                {
-                    ArgumentException.ThrowIfNullOrWhiteSpace(property.Name);
-                    ResourceWire.ValidateString(property.Name);
-                    ResourceWire.WriteString(writer, property.Name);
-                    writer.Write((byte)property.Kind);
-                    switch (property.Kind)
-                    {
-                    case SceneComponentBuilder.PropertyKind.Bool:
-                        writer.Write((byte)(property.BoolValue ? 1 : 0));
-                        break;
-                    case SceneComponentBuilder.PropertyKind.Int64:
-                        writer.Write(property.Int64Value);
-                        break;
-                    case SceneComponentBuilder.PropertyKind.Float:
-                        ResourceWire.RequireFinite(property.FloatValue, property.Name);
-                        writer.Write(property.FloatValue);
-                        break;
-                    case SceneComponentBuilder.PropertyKind.String:
-                        ResourceWire.ValidateString(property.StringValue);
-                        ResourceWire.WriteString(writer, property.StringValue);
-                        break;
-                    case SceneComponentBuilder.PropertyKind.Vec3:
-                        WriteVec3(writer, property.Vec3Value);
-                        break;
-                    case SceneComponentBuilder.PropertyKind.EntityRef:
-                        writer.Write(property.LocalId);
-                        break;
-                    default:
-                        throw new InvalidOperationException("Unknown scene component property kind.");
-                    }
-                }
+                    WriteProperty(writer, property);
             }
+        }
+
+        // Optional nested-prefab extension (ENX2), kept separate so old payloads stay valid.
+        if (!string.IsNullOrEmpty(entity.PrefabUri) || entity.PrefabOverrides.Count != 0)
+        {
+            ResourceWire.ValidateString(entity.PrefabUri);
+            if (entity.PrefabOverrides.Count > ResourceWire.MaxSceneComponentProperties)
+                throw new InvalidOperationException("Scene entity has too many prefab overrides.");
+            writer.Write(ResourceWire.EntityPrefabExtensionTag);
+            ResourceWire.WriteString(writer, entity.PrefabUri ?? string.Empty);
+            writer.Write((uint)entity.PrefabOverrides.Count);
+            foreach (var property in entity.PrefabOverrides)
+                WriteProperty(writer, property);
         }
     }
 
@@ -1875,6 +2003,8 @@ public sealed class SceneBuilder
     public BuiltResource Build()
     {
         ResourceWire.ValidateString(SourcePath);
+        ResourceWire.ValidateString(Title);
+        ResourceWire.ValidateString(Group);
         if (!Enum.IsDefined(Kind))
             throw new InvalidOperationException("Unknown scene asset kind.");
         if (Materials.Count > ResourceWire.MaxSceneMaterials)
@@ -1900,6 +2030,11 @@ public sealed class SceneBuilder
         NormalizeLocalIds();
         foreach (var entity in Entities)
         {
+            ResourceWire.ValidateString(entity.PrefabUri);
+            if (entity.PrefabOverrides.Count > ResourceWire.MaxSceneComponentProperties)
+                throw new InvalidOperationException("Scene entity has too many prefab overrides.");
+            foreach (var property in entity.PrefabOverrides)
+                ValidateProperty(property);
             foreach (var component in entity.Components)
             {
                 ArgumentNullException.ThrowIfNull(component);
@@ -1909,16 +2044,7 @@ public sealed class SceneBuilder
                 if (component.Properties.Count > ResourceWire.MaxSceneComponentProperties)
                     throw new InvalidOperationException("Scene component has too many properties.");
                 foreach (var property in component.Properties)
-                {
-                    ArgumentException.ThrowIfNullOrWhiteSpace(property.Name);
-                    ResourceWire.ValidateString(property.Name);
-                    if (property.Kind == SceneComponentBuilder.PropertyKind.Float)
-                        ResourceWire.RequireFinite(property.FloatValue, property.Name);
-                    else if (property.Kind == SceneComponentBuilder.PropertyKind.Vec3)
-                        ResourceWire.RequireFinite(property.Vec3Value, property.Name);
-                    else if (property.Kind == SceneComponentBuilder.PropertyKind.String)
-                        ResourceWire.ValidateString(property.StringValue);
-                }
+                    ValidateProperty(property);
             }
         }
         var snapshots = new EntityAdvancedSnapshot[Entities.Count];
@@ -1927,7 +2053,8 @@ public sealed class SceneBuilder
             ArgumentNullException.ThrowIfNull(Entities[i]);
             snapshots[i] = Entities[i].SnapshotAdvanced();
         }
-        return ResourceWire.Serialize(ResourceType.Scene, writer =>
+        var resourceType = Kind == SceneAssetKind.Prefab ? ResourceType.Prefab : ResourceType.Scene;
+        return ResourceWire.Serialize(resourceType, writer =>
         {
             writer.Write((byte)Kind);
             ResourceWire.WriteString(writer, SourcePath);
@@ -1946,7 +2073,87 @@ public sealed class SceneBuilder
             writer.Write((uint)Entities.Count);
             for (var i = 0; i < Entities.Count; i++)
                 WriteEntity(writer, Entities[i], snapshots[i]);
+            if (!string.IsNullOrEmpty(Title) || !string.IsNullOrEmpty(Group))
+            {
+                writer.Write(ResourceWire.SceneAssetMetaTag);
+                ResourceWire.WriteString(writer, Title ?? string.Empty);
+                ResourceWire.WriteString(writer, Group ?? string.Empty);
+            }
         });
+    }
+}
+
+// Builds a reusable prefab asset (ResourceType.Prefab). The prefab has one root entity and
+// any number of child entities; nested prefabs are attached with SceneEntityBuilder.SetPrefab.
+public sealed class PrefabBuilder
+{
+    private readonly SceneBuilder _scene = new() { Kind = SceneAssetKind.Prefab };
+
+    public PrefabBuilder()
+    {
+        Root = _scene.AddEntity("root");
+    }
+
+    public string Title
+    {
+        get => _scene.Title;
+        set => _scene.Title = value ?? string.Empty;
+    }
+
+    public string Group
+    {
+        get => _scene.Group;
+        set => _scene.Group = value ?? string.Empty;
+    }
+
+    public string SourcePath
+    {
+        get => _scene.SourcePath;
+        set => _scene.SourcePath = value ?? string.Empty;
+    }
+
+    public SceneEntityBuilder Root { get; }
+    public SceneEntityBuilder RootEntity => Root;
+    public List<SceneEntityBuilder> Children { get; } = new();
+    public List<SceneEntityBuilder> Entities => _scene.Entities;
+    public List<MaterialBuilder> Materials => _scene.Materials;
+    public List<SceneMaterialGroupBuilder> MaterialGroups => _scene.MaterialGroups;
+
+    public SceneEntityBuilder AddChild(string id)
+    {
+        var child = _scene.AddEntity(id);
+        child.SetParent(Root);
+        Children.Add(child);
+        return child;
+    }
+
+    public SceneEntityBuilder AddChild(SceneEntityBuilder parent, string id)
+    {
+        ArgumentNullException.ThrowIfNull(parent);
+        var child = _scene.AddEntity(id);
+        child.SetParent(parent);
+        Children.Add(child);
+        return child;
+    }
+
+    public SceneEntityBuilder AddEntity(string id) => AddChild(id);
+
+    public SceneComponentBuilder AddComponent(string type) => Root.AddComponent(type);
+
+    public MaterialBuilder AddMaterial(string name) => _scene.AddMaterial(name);
+
+    public BuiltResource Build()
+    {
+        foreach (var child in Children)
+        {
+            ArgumentNullException.ThrowIfNull(child);
+            if (!_scene.Entities.Contains(child))
+                _scene.Entities.Add(child);
+            if (child.ParentLocalId == 0)
+                child.ParentLocalId = Root.LocalId;
+        }
+        _scene.Kind = SceneAssetKind.Prefab;
+        return _scene.Build();
     }
 }
 
@@ -2137,6 +2344,8 @@ internal static class ResourceWire
     internal static readonly byte[] ColliderGeometryTag = { (byte)'C', (byte)'G', (byte)'E', (byte)'1' };
     internal static readonly byte[] ColliderTriggerTag = { (byte)'T', (byte)'R', (byte)'G', (byte)'1' };
     internal static readonly byte[] EntityExtensionTag = { (byte)'E', (byte)'N', (byte)'X', (byte)'1' };
+    internal static readonly byte[] EntityPrefabExtensionTag = { (byte)'E', (byte)'N', (byte)'X', (byte)'2' };
+    internal static readonly byte[] SceneAssetMetaTag = { (byte)'S', (byte)'A', (byte)'M', (byte)'1' };
 
     internal static void ValidateRenderAtoms(IReadOnlyList<SceneRenderAtom> atoms, int materialSlots,
                                              ModelBuilder.GeometrySnapshot? geometry)

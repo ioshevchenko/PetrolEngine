@@ -187,6 +187,17 @@ public static class ComponentRegistry
     }
 }
 
+// Options applied when instantiating a Scene or Prefab through Scene.Instantiate.
+public sealed class InstantiateOptions
+{
+    public Vec3 Position { get; set; }
+    public Quat Rotation { get; set; } = Quat.Identity;
+    public Vec3 Scale { get; set; } = new(1f, 1f, 1f);
+    public GameObject? Parent { get; set; }
+    public bool StartEnabled { get; set; } = true;
+    public IReadOnlyDictionary<string, object>? Overrides { get; set; }
+}
+
 public readonly struct ScheduleHandle
 {
     private readonly SceneInstance? _owner;
@@ -216,20 +227,26 @@ public sealed class SceneInstance
     }
 
     private readonly ulong _token;
+    private readonly InstantiateOptions? _options;
+    private readonly bool _startEnabled;
     private readonly List<GameObject> _objects = new();
     private readonly Dictionary<uint, GameObject> _byLocalId = new();
     private readonly List<(GameObject GameObject, Component Component)> _components = new();
     private readonly List<ScheduledCallback> _schedules = new();
     private long _nextScheduleId;
     private bool _alive = true;
+    private bool _activated;
     private bool _nativeReleased;
 
-    internal SceneInstance(ulong token)
+    internal SceneInstance(ulong token, InstantiateOptions? options = null)
     {
         _token = token;
+        _options = options;
+        _startEnabled = options?.StartEnabled ?? true;
     }
 
     public bool IsAlive => _alive;
+    public bool IsActivated => _activated;
     public IReadOnlyList<GameObject> Objects => _objects;
 
     public GameObject? FindByLocalId(uint localId) =>
@@ -256,6 +273,7 @@ public sealed class SceneInstance
     {
         var objectCount = Native.GetSceneInstanceObjectCount(_token);
         var records = new List<(int Index, GameObject Object)>(Math.Max(0, objectCount));
+        var rootObjects = new List<GameObject>();
         for (var i = 0; i < objectCount; ++i)
         {
             var handle = Native.GetSceneInstanceObjectHandle(_token, i);
@@ -266,11 +284,16 @@ public sealed class SceneInstance
             var localId = Native.GetSceneInstanceObjectLocalId(_token, i);
             if (localId != 0)
                 _byLocalId[localId] = gameObject;
+            if (Native.GetSceneInstanceObjectParentLocalId(_token, i) == 0)
+                rootObjects.Add(gameObject);
             records.Add((i, gameObject));
         }
 
+        ApplyInstantiateOptions(rootObjects);
+
         // Phase 3/4: create every component for every entity and apply its typed properties.
-        // OnStart is deliberately delayed until all entities and components exist.
+        // OnStart is deliberately delayed until all entities and components exist (and remains
+        // deferred until Activate() when StartEnabled was false).
         foreach (var (index, gameObject) in records)
         {
             var componentCount = Native.GetSceneInstanceObjectComponentCount(_token, index);
@@ -291,17 +314,139 @@ public sealed class SceneInstance
                 if (configure is not null)
                 {
                     var properties = ReadProperties(index, c);
+                    ApplyPropertyOverrides(typeId, properties);
                     configure(component, new ComponentPropertyReader(this, properties));
                 }
             }
         }
 
-        // Phase 5: all objects/components exist; safe to subscribe to each other's events.
+        if (_startEnabled)
+            Activate();
+    }
+
+    // Runs OnStart for every component once all objects and components exist. With
+    // StartEnabled=false callers may configure components first and then call Activate().
+    public void Activate()
+    {
+        if (!_alive || _activated) return;
+        _activated = true;
         foreach (var (_, component) in _components.ToArray())
         {
             if (!_alive) break;
             Component.Invoke(component.OnStart);
         }
+    }
+
+    private void ApplyInstantiateOptions(List<GameObject> rootObjects)
+    {
+        if (_options is null || rootObjects.Count == 0) return;
+        var parent = _options.Parent;
+        var parentPos = parent is not null ? parent.Transform.Position : new Vec3(0f, 0f, 0f);
+        var parentRot = parent is not null ? parent.Transform.Rotation : Quat.Identity;
+        var parentScale = parent is not null ? parent.Transform.Scale : new Vec3(1f, 1f, 1f);
+        var scale = QuatMath.Scale(_options.Scale, 1f);
+        var combinedScale = new Vec3(scale.X * parentScale.X, scale.Y * parentScale.Y,
+            scale.Z * parentScale.Z);
+        foreach (var gameObject in rootObjects)
+        {
+            var localPos = gameObject.Transform.Position;
+            var localRot = gameObject.Transform.Rotation;
+            var scaledLocal = QuatMath.Scale(localPos, 1f);
+            scaledLocal = new Vec3(scaledLocal.X * _options.Scale.X,
+                scaledLocal.Y * _options.Scale.Y, scaledLocal.Z * _options.Scale.Z);
+            var offset = QuatMath.Add(_options.Position, QuatMath.Rotate(_options.Rotation, scaledLocal));
+            var worldPos = QuatMath.Add(parentPos, QuatMath.Rotate(parentRot, offset));
+            var worldRot = QuatMath.Multiply(parentRot,
+                QuatMath.Multiply(_options.Rotation, localRot));
+            gameObject.Transform.Position = worldPos;
+            gameObject.Transform.Rotation = QuatMath.Normalize(worldRot);
+            gameObject.Transform.Scale = combinedScale;
+        }
+    }
+
+    private void ApplyPropertyOverrides(string typeId,
+        Dictionary<string, ScenePropertyValueData> properties)
+    {
+        var overrides = _options?.Overrides;
+        if (overrides is null || overrides.Count == 0) return;
+        foreach (var pair in overrides)
+        {
+            var name = pair.Key;
+            string? propertyName = null;
+            if (properties.ContainsKey(name))
+            {
+                propertyName = name;
+            }
+            else if (name.StartsWith(typeId + ".", StringComparison.Ordinal))
+            {
+                var candidate = name[(typeId.Length + 1)..];
+                if (candidate.Length != 0) propertyName = candidate;
+            }
+            else if (!name.Contains('.') && !name.StartsWith("Entity.", StringComparison.Ordinal))
+            {
+                // Top-level override keys apply to any component property with that name,
+                // including properties not declared in the prefab's defaults.
+                propertyName = name;
+            }
+            if (propertyName is null) continue;
+            if (!TryConvertOverrideValue(pair.Value, out var value)) continue;
+            properties[propertyName] = value;
+        }
+    }
+
+    private bool TryConvertOverrideValue(object? value, out ScenePropertyValueData data)
+    {
+        switch (value)
+        {
+        case null:
+            break;
+        case bool b:
+            data = new ScenePropertyValueData(ScenePropertyKind.Bool, b, 0, 0f,
+                string.Empty, default, 0);
+            return true;
+        case int i:
+            data = new ScenePropertyValueData(ScenePropertyKind.Int64, false, i, 0f,
+                string.Empty, default, 0);
+            return true;
+        case long l:
+            data = new ScenePropertyValueData(ScenePropertyKind.Int64, false, l, 0f,
+                string.Empty, default, 0);
+            return true;
+        case float f:
+            data = new ScenePropertyValueData(ScenePropertyKind.Float, false, 0, f,
+                string.Empty, default, 0);
+            return true;
+        case double d:
+            data = new ScenePropertyValueData(ScenePropertyKind.Float, false, 0, (float)d,
+                string.Empty, default, 0);
+            return true;
+        case string text:
+            data = new ScenePropertyValueData(ScenePropertyKind.String, false, 0, 0f,
+                text, default, 0);
+            return true;
+        case Vec3 vec:
+            data = new ScenePropertyValueData(ScenePropertyKind.Vec3, false, 0, 0f,
+                string.Empty, vec, 0);
+            return true;
+        case EntityRef entityRef:
+            data = new ScenePropertyValueData(ScenePropertyKind.EntityRef, false, 0, 0f,
+                string.Empty, default, entityRef.LocalId);
+            return true;
+        case GameObject target:
+            data = new ScenePropertyValueData(ScenePropertyKind.EntityRef, false, 0, 0f,
+                string.Empty, default, LocalIdOf(target));
+            return true;
+        }
+        data = default;
+        return false;
+    }
+
+    private uint LocalIdOf(GameObject? target)
+    {
+        if (target is null) return 0;
+        foreach (var pair in _byLocalId)
+            if (ReferenceEquals(pair.Value, target)) return pair.Key;
+        return 0;
     }
 
     private Dictionary<string, ScenePropertyValueData> ReadProperties(int objectIndex, int componentIndex)
@@ -391,7 +536,7 @@ public sealed class SceneInstance
 
     internal void TickFixed(float dt)
     {
-        if (!_alive) return;
+        if (!_alive || !_activated) return;
         foreach (var (_, component) in _components.ToArray())
         {
             if (!_alive) break;
@@ -416,7 +561,7 @@ public sealed class SceneInstance
 
     internal void TickUpdate(float dt)
     {
-        if (!_alive) return;
+        if (!_alive || !_activated) return;
         foreach (var (_, component) in _components.ToArray())
         {
             if (!_alive) break;
@@ -426,7 +571,7 @@ public sealed class SceneInstance
 
     internal void TickLateUpdate(float dt)
     {
-        if (!_alive) return;
+        if (!_alive || !_activated) return;
         foreach (var (_, component) in _components.ToArray())
         {
             if (!_alive) break;

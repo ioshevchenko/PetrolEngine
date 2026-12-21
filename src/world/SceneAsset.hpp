@@ -366,16 +366,25 @@ namespace core {
         std::vector<SceneAssetGraphicGroup> graphicGroups;
         std::vector<SceneAssetAnimationGroup> animationGroups;
         std::vector<SceneAssetObjectAnimation> objectAnimations;
+        // Optional nested prefab reference. When set, instantiating the owning scene/prefab
+        // expands the referenced prefab in place of this entity. Overrides are matched against
+        // component property names in the expanded prefab.
+        std::string prefabUri;
+        std::vector<SceneProperty> prefabOverrides;
     };
 
     enum class SceneAssetKind {
         Unit,
-        Scene
+        Scene,
+        Prefab
     };
 
     struct SceneAsset {
         SceneAssetKind kind = SceneAssetKind::Unit;
         std::string sourcePath;
+        // Optional human-facing metadata used by prefab/scene libraries.
+        std::string title;
+        std::string group;
         std::vector<SceneAssetEntity> entities;
         std::vector<SceneAssetMaterial> materials;
         std::vector<SceneAssetMaterialGroup> materialGroups;

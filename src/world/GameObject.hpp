@@ -286,6 +286,7 @@ private:
 
     bool m_animationsEnabled = true;
     bool m_renderPermanentlyDisabled = false;
+    core::math::Vector3 m_unitScale{1.f, 1.f, 1.f};
     // A freshly spawned object is script-driven until an animation-driving action switches it
     // to Animation mode for the length of the action.
     world::DrivingMode m_driving = world::DrivingMode::Script;
@@ -356,6 +357,8 @@ public:
     // runtime layer, which core cannot see, so its activation is mirrored here.
     void setControllerActive(bool a) { m_controllerActive = a; }
     [[nodiscard]] bool hasActiveController() const { return m_controllerActive; }
+    void setUnitScale(const core::math::Vector3& scale) { m_unitScale = scale; }
+    [[nodiscard]] const core::math::Vector3& getUnitScale() const { return m_unitScale; }
 
     void addPhysicsBody(uint64_t nameHash, std::string name, uint32_t bodyId,
                         uint64_t attachNodeHash, bool keyframed) {

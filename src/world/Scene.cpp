@@ -373,8 +373,9 @@ namespace core {
             auto asset = loader->loadSceneAsset(*this, path, loadObjects);
             if (!asset) return std::nullopt;
             if (!asset->resolvedSource.valid()) {
-                auto resolved = core::package::resolveActiveResource(
-                    path, asset->kind == SceneAssetKind::Scene ? "scene" : "model", {});
+                const char* extension = asset->kind == SceneAssetKind::Scene ? "scene"
+                    : asset->kind == SceneAssetKind::Prefab ? "prefab" : "model";
+                auto resolved = core::package::resolveActiveResource(path, extension, {});
                 if (resolved.found()) asset->resolvedSource = resolved.identity;
             }
             return asset;
@@ -1118,8 +1119,9 @@ namespace core {
                 SceneAssetLoaderRegistry::instance().findPathUnitAssetLoader()) {
             if (auto asset = (*pathLoader)(*this, path, position, rotation)) {
                 if (!asset->resolvedSource.valid()) {
-                    auto resolved = core::package::resolveActiveResource(
-                        path, asset->kind == SceneAssetKind::Scene ? "scene" : "model", {});
+                    const char* extension = asset->kind == SceneAssetKind::Scene ? "scene"
+                        : asset->kind == SceneAssetKind::Prefab ? "prefab" : "model";
+                    auto resolved = core::package::resolveActiveResource(path, extension, {});
                     if (resolved.found()) asset->resolvedSource = resolved.identity;
                 }
                 if (!asset->entities.empty())

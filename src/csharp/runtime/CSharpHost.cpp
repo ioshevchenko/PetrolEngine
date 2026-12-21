@@ -1,4 +1,5 @@
 #include "CSharpHost.hpp"
+#include "CSharpResourceBridge.hpp"
 #include "CoralRuntime.hpp"
 
 #include <Coral/GC.hpp>
@@ -65,8 +66,18 @@ namespace csharp {
         };
         static_assert(std::is_trivial_v<ProfileSectionInfo>);
 
+        struct NativeRaycastHitRecord {
+            uint64_t handle = 0;
+            Vec3 point{};
+            Vec3 normal{};
+            float distance = 0.f;
+            uint32_t bodyId = 0;
+        };
+        static_assert(sizeof(NativeRaycastHitRecord) == 40);
+
         struct NativeSceneObjectRecord {
             uint32_t localId = 0;
+            uint32_t parentLocalId = 0;
             uint64_t handle = 0;
             std::vector<core::SceneComponentDesc> components;
         };
@@ -81,6 +92,205 @@ namespace csharp {
         }
 
         std::atomic<uint64_t> g_nextSceneInstanceToken{1};
+        std::string g_lastSceneInstanceError;
+
+        constexpr int MaxPrefabDepth = 16;
+
+        struct PrefabPlacement {
+            core::math::Vector3 position{};
+            core::math::Quaternion rotation = core::math::Quaternion::identity();
+        };
+
+        PrefabPlacement composePlacement(const PrefabPlacement& base, const PrefabPlacement& local) {
+            PrefabPlacement result;
+            result.position = base.position + base.rotation.rotate(local.position);
+            result.rotation = base.rotation * local.rotation;
+            return result;
+        }
+
+        std::string prefabCycleKey(const std::string& uri, const core::SceneAsset& asset) {
+            if (asset.resolvedSource.valid()) return asset.resolvedSource.cacheKey();
+            return "uri:" + uri;
+        }
+
+        void applyPrefabOverrides(core::SceneAssetEntity& entity,
+                                  const std::vector<core::SceneProperty>& overrides) {
+            if (overrides.empty()) return;
+            for (auto& component : entity.components) {
+                for (auto& property : component.properties) {
+                    for (const auto& overrideProperty : overrides) {
+                        if (property.name != overrideProperty.name) continue;
+                        property.value = overrideProperty.value;
+                    }
+                }
+            }
+        }
+
+        bool expandNestedPrefabs(
+                core::SceneAsset& asset,
+                const core::Scene&,
+                const core::package::ResourceIdentity&,
+                std::unordered_set<std::string>& activePrefabs,
+                std::unordered_map<std::string, core::SceneAsset>& prefabCache,
+                int depth,
+                uint32_t& nextLocalId,
+                std::string& error);
+
+        bool expandPrefabReference(
+                const std::string& uri,
+                const PrefabPlacement& placement,
+                const core::package::ResourceIdentity& parentSource,
+                uint32_t parentLocalId,
+                const std::vector<core::SceneProperty>& overrides,
+                std::unordered_set<std::string>& activePrefabs,
+                std::unordered_map<std::string, core::SceneAsset>& prefabCache,
+                int depth,
+                uint32_t& nextLocalId,
+                std::vector<core::SceneAssetEntity>& output,
+                std::string& error) {
+            if (depth > MaxPrefabDepth) {
+                error = "Prefab nesting exceeds maxDepth " + std::to_string(MaxPrefabDepth) +
+                        " while expanding '" + uri + "'.";
+                return false;
+            }
+            const core::package::ResourceResolveContext resolveContext =
+                parentSource.valid() ? core::package::ResourceResolveContext::from(parentSource)
+                                     : core::package::ResourceResolveContext{};
+            std::string cacheKey = (parentSource.valid() ? parentSource.mountId + "|" : "") + uri;
+            auto found = prefabCache.find(cacheKey);
+            if (found == prefabCache.end()) {
+                auto resolved = CSharpResourceBridge::instance().resolveSceneAsset(uri, resolveContext);
+                if (!resolved) {
+                    error = "Could not resolve nested prefab '" + uri + "'.";
+                    return false;
+                }
+                found = prefabCache.emplace(cacheKey, std::move(*resolved)).first;
+            }
+            const core::SceneAsset& prefab = found->second;
+            const std::string cycleKey = prefabCycleKey(uri, prefab);
+            if (activePrefabs.contains(cycleKey)) {
+                error = "Prefab cycle detected while expanding '" + uri + "'.";
+                return false;
+            }
+            activePrefabs.insert(cycleKey);
+            struct ActiveGuard {
+                std::unordered_set<std::string>& active;
+                std::string key;
+                ~ActiveGuard() { active.erase(key); }
+            } guard{activePrefabs, cycleKey};
+
+            std::unordered_map<uint32_t, uint32_t> remapped;
+            for (const auto& entity : prefab.entities) {
+                if (entity.localId == 0) continue;
+                if (!entity.prefabUri.empty()) {
+                    // Nested prefab placeholders are replaced by the expanded prefab. Its
+                    // localId is reserved for the parent lookup and is not itself emitted.
+                    remapped[entity.localId] = parentLocalId;
+                } else {
+                    remapped[entity.localId] = nextLocalId++;
+                }
+            }
+
+            for (const auto& sourceEntity : prefab.entities) {
+                PrefabPlacement localPlacement;
+                localPlacement.position = sourceEntity.position;
+                localPlacement.rotation = sourceEntity.rotation;
+                const PrefabPlacement placed = composePlacement(placement, localPlacement);
+
+                uint32_t mappedParent = 0;
+                if (sourceEntity.parentLocalId == 0) {
+                    mappedParent = parentLocalId;
+                } else if (const auto it = remapped.find(sourceEntity.parentLocalId);
+                           it != remapped.end()) {
+                    mappedParent = it->second;
+                }
+
+                if (!sourceEntity.prefabUri.empty()) {
+                    // Outer overrides are applied last so a prefab variant can override a
+                    // property declared by a prefab nested inside it.
+                    std::vector<core::SceneProperty> combinedOverrides =
+                        sourceEntity.prefabOverrides;
+                    combinedOverrides.insert(combinedOverrides.end(), overrides.begin(),
+                                             overrides.end());
+                    if (!expandPrefabReference(sourceEntity.prefabUri, placed,
+                                               prefab.resolvedSource.valid()
+                                                   ? prefab.resolvedSource : parentSource,
+                                               mappedParent, combinedOverrides,
+                                               activePrefabs, prefabCache, depth + 1,
+                                               nextLocalId, output, error))
+                        return false;
+                    continue;
+                }
+
+                core::SceneAssetEntity entity = sourceEntity;
+                entity.localId = remapped[sourceEntity.localId];
+                entity.parentLocalId = mappedParent;
+                entity.position = placed.position;
+                entity.rotation = placed.rotation;
+                // Keep entity root metadata coherent for legacy entities that also use it.
+                entity.root.position = placed.position;
+                entity.root.rotation = placed.rotation;
+                applyPrefabOverrides(entity, overrides);
+                output.push_back(std::move(entity));
+            }
+            return true;
+        }
+
+        bool expandNestedPrefabs(
+                core::SceneAsset& asset,
+                const core::Scene& world,
+                const core::package::ResourceIdentity& source,
+                std::unordered_set<std::string>& activePrefabs,
+                std::unordered_map<std::string, core::SceneAsset>& prefabCache,
+                int depth,
+                uint32_t& nextLocalId,
+                std::string& error) {
+            if (depth > MaxPrefabDepth) {
+                error = "Prefab nesting exceeds maxDepth " + std::to_string(MaxPrefabDepth) + ".";
+                return false;
+            }
+            bool seeded = false;
+            if (asset.kind == core::SceneAssetKind::Prefab) {
+                const std::string key = prefabCycleKey(asset.sourcePath, asset);
+                if (activePrefabs.contains(key)) {
+                    error = "Prefab cycle detected while expanding '" + asset.sourcePath + "'.";
+                    return false;
+                }
+                activePrefabs.insert(key);
+                seeded = true;
+            }
+            struct SeedGuard {
+                std::unordered_set<std::string>& active;
+                std::string key;
+                bool& seeded;
+                ~SeedGuard() {
+                    if (seeded) active.erase(key);
+                }
+            } guard{activePrefabs,
+                    asset.kind == core::SceneAssetKind::Prefab
+                        ? prefabCycleKey(asset.sourcePath, asset) : std::string{},
+                    seeded};
+
+            std::vector<core::SceneAssetEntity> expanded;
+            expanded.reserve(asset.entities.size());
+            for (const auto& entity : asset.entities) {
+                if (entity.prefabUri.empty()) {
+                    expanded.push_back(entity);
+                    continue;
+                }
+                PrefabPlacement placement;
+                placement.position = entity.position;
+                placement.rotation = entity.rotation;
+                const auto context = asset.resolvedSource.valid() ? asset.resolvedSource : source;
+                if (!expandPrefabReference(entity.prefabUri, placement, context,
+                                           entity.parentLocalId, entity.prefabOverrides,
+                                           activePrefabs, prefabCache, depth + 1,
+                                           nextLocalId, expanded, error))
+                    return false;
+            }
+            asset.entities = std::move(expanded);
+            return true;
+        }
 
         const core::SceneProperty* findNativeSceneProperty(uint64_t token, int32_t objectIndex,
                                                            int32_t componentIndex,
@@ -393,6 +603,58 @@ namespace csharp {
                     return world->unitManager()->getUnits().size() > before ? 1 : 0;
                 });
             });
+            add("RaycastAllNative", [](Vec3 origin, Vec3 direction, float maxDistance,
+                                       NativeRaycastHitRecord* output, int32_t capacity) {
+                return nativeCall([&](State& state) -> int32_t {
+                    auto& phys = physics::PhysicsWorld::instance();
+                    if (!phys.ready() || !(maxDistance > 0.f) || !std::isfinite(maxDistance))
+                        return 0;
+                    if (!std::isfinite(origin.x) || !std::isfinite(origin.y) ||
+                        !std::isfinite(origin.z) || !std::isfinite(direction.x) ||
+                        !std::isfinite(direction.y) || !std::isfinite(direction.z))
+                        return 0;
+                    const float length = std::sqrt(direction.x * direction.x +
+                                                   direction.y * direction.y +
+                                                   direction.z * direction.z);
+                    if (!(length > 1e-6f)) return 0;
+                    const core::math::Vector3 dir{direction.x / length,
+                                                  direction.y / length,
+                                                  direction.z / length};
+                    const core::math::Vector3 from{origin.x, origin.y, origin.z};
+                    const core::math::Vector3 to = from + dir * maxDistance;
+                    const auto hits = phys.raycastAll(from, to);
+                    std::vector<NativeRaycastHitRecord> records;
+                    records.reserve(hits.size());
+                    std::unordered_set<uint32_t> seenBodies;
+                    for (const auto& hit : hits) {
+                        if (!hit.hit || hit.body == physics::INVALID_BODY) continue;
+                        if (!seenBodies.insert(hit.body).second) continue;
+                        uint64_t gameObjectHandle = 0;
+                        GameObject* owner = core::Scene::instance()
+                            ? core::Scene::instance()->findGameObjectByBody(hit.body)
+                            : GameObject::byBody(hit.body);
+                        if (owner && !owner->isDead() && GameObject::isLive(owner)) {
+                            try {
+                                gameObjectHandle = state.expose(owner->shared_from_this());
+                            } catch (...) {
+                                gameObjectHandle = 0;
+                            }
+                        }
+                        NativeRaycastHitRecord record;
+                        record.handle = gameObjectHandle;
+                        record.point = {hit.point.x, hit.point.y, hit.point.z};
+                        record.normal = {hit.normal.x, hit.normal.y, hit.normal.z};
+                        record.distance = hit.fraction * maxDistance;
+                        record.bodyId = hit.body;
+                        records.push_back(record);
+                    }
+                    if (output && capacity > 0) {
+                        const size_t count = std::min(records.size(), static_cast<size_t>(capacity));
+                        std::copy_n(records.begin(), count, output);
+                    }
+                    return static_cast<int32_t>(records.size());
+                });
+            });
             add("IsAliveNative", [](uint64_t handle) {
                 return nativeCall([&](State& state) -> int32_t { return bool(state.resolve(handle)); });
             });
@@ -588,6 +850,23 @@ namespace csharp {
                 nativeCall([&](State& state) {
                     if (const auto unit = state.resolve(handle))
                         unit->setRotation({rotation->x, rotation->y, rotation->z, rotation->w});
+                });
+            });
+            add("GetScaleNative", [](uint64_t handle) {
+                return nativeCall([&](State& state) -> Vec3 {
+                    if (const auto unit = state.resolve(handle)) {
+                        const auto scale = unit->getUnitScale();
+                        return {scale.x, scale.y, scale.z};
+                    }
+                    return {1.f, 1.f, 1.f};
+                });
+            });
+            add("SetScaleNative", [](uint64_t handle, Vec3 scale) {
+                nativeCall([&](State& state) {
+                    if (!std::isfinite(scale.x) || !std::isfinite(scale.y) || !std::isfinite(scale.z))
+                        return;
+                    if (const auto unit = state.resolve(handle))
+                        unit->setUnitScale({scale.x, scale.y, scale.z});
                 });
             });
             add("GetMeshCountNative", [](uint64_t handle) {
@@ -1313,22 +1592,42 @@ namespace csharp {
             });
             add("OpenSceneInstanceNative", [](const char* bytes, int32_t size) {
                 return nativeCall([&](State& state) -> uint64_t {
+                    g_lastSceneInstanceError.clear();
                     auto* world = core::Scene::instance();
                     const auto path = std::string(text(bytes, size));
                     if (!world || path.empty()) return 0;
                     auto asset = world->resolveSceneAsset(path, false);
                     if (!asset) return 0;
+                    // Expand nested prefab references before applying the asset. Each prefab
+                    // occurrence gets fresh LocalIds; cycle/depth checks produce a controlled
+                    // error instead of recursing until the stack overflows.
+                    std::unordered_map<std::string, core::SceneAsset> prefabCache;
+                    std::unordered_set<std::string> activePrefabs;
+                    std::string expansionError;
+                    uint32_t nextLocalId = 1;
+                    for (const auto& entity : asset->entities)
+                        nextLocalId = std::max(nextLocalId, entity.localId + 1);
+                    if (!expandNestedPrefabs(*asset, *world, asset->resolvedSource,
+                                             activePrefabs, prefabCache, 0, nextLocalId,
+                                             expansionError)) {
+                        g_lastSceneInstanceError = expansionError.empty()
+                            ? "Could not expand prefab asset." : expansionError;
+                        return 0;
+                    }
                     std::unordered_map<uint32_t, GameObject*> byLocalId;
                     const auto objects = world->applySceneAsset(
-                        *asset, asset->kind == core::SceneAssetKind::Scene, &byLocalId);
+                        *asset, asset->kind != core::SceneAssetKind::Unit, &byLocalId);
                     NativeSceneInstanceRecord record;
                     record.objects.reserve(objects.size());
                     for (size_t i = 0; i < objects.size(); ++i) {
                         auto* unit = objects[i];
                         if (!unit || unit->isDead()) continue;
                         NativeSceneObjectRecord object;
-                        object.localId = i < asset->entities.size() ? asset->entities[i].localId : 0;
-                        if (i < asset->entities.size()) object.components = asset->entities[i].components;
+                        if (i < asset->entities.size()) {
+                            object.localId = asset->entities[i].localId;
+                            object.parentLocalId = asset->entities[i].parentLocalId;
+                            object.components = asset->entities[i].components;
+                        }
                         object.handle = state.expose(unit->shared_from_this());
                         record.objects.push_back(std::move(object));
                     }
@@ -1336,6 +1635,11 @@ namespace csharp {
                     nativeSceneInstances().emplace(token, std::move(record));
                     return token;
                 });
+            });
+            add("GetLastSceneInstanceErrorNative", [](char* output, int32_t capacity) {
+                return copyToBuffer(std::span<const char>(g_lastSceneInstanceError.data(),
+                                                         g_lastSceneInstanceError.size()),
+                                    output, capacity);
             });
             add("ReleaseSceneInstanceNative", [](uint64_t token) {
                 nativeCall([&](State&) { nativeSceneInstances().erase(token); });
@@ -1356,6 +1660,13 @@ namespace csharp {
                 if (it == nativeSceneInstances().end() || index < 0 ||
                     static_cast<size_t>(index) >= it->second.objects.size()) return 0;
                 return it->second.objects[static_cast<size_t>(index)].localId;
+            });
+            add("GetSceneInstanceObjectParentLocalIdNative",
+                [](uint64_t token, int32_t index) -> uint32_t {
+                const auto it = nativeSceneInstances().find(token);
+                if (it == nativeSceneInstances().end() || index < 0 ||
+                    static_cast<size_t>(index) >= it->second.objects.size()) return 0;
+                return it->second.objects[static_cast<size_t>(index)].parentLocalId;
             });
             add("GetSceneInstanceObjectComponentCountNative", [](uint64_t token, int32_t index) -> int32_t {
                 const auto it = nativeSceneInstances().find(token);

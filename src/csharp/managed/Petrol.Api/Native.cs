@@ -19,6 +19,7 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<ulong, int> GetSceneInstanceObjectCountNative;
     private static delegate* unmanaged[Cdecl]<ulong, int, ulong> GetSceneInstanceObjectHandleNative;
     private static delegate* unmanaged[Cdecl]<ulong, int, uint> GetSceneInstanceObjectLocalIdNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, uint> GetSceneInstanceObjectParentLocalIdNative;
     private static delegate* unmanaged[Cdecl]<ulong, int, int> GetSceneInstanceObjectComponentCountNative;
     private static delegate* unmanaged[Cdecl]<ulong, int, int, byte*, int, int> GetSceneInstanceComponentTypeNative;
     private static delegate* unmanaged[Cdecl]<ulong, int, int, int> GetSceneInstanceComponentPropertyCountNative;
@@ -36,6 +37,8 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, int> GetNameNative;
     private static delegate* unmanaged[Cdecl]<ulong, Quat*, void> GetRotationNative;
     private static delegate* unmanaged[Cdecl]<ulong, Quat*, void> SetRotationNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3> GetScaleNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3, void> SetScaleNative;
     private static delegate* unmanaged[Cdecl]<ulong, ulong, int> PlayStateHashNative;
     private static delegate* unmanaged[Cdecl]<ulong, byte*, int, int> PlayRedirectNative;
     private static delegate* unmanaged[Cdecl]<ulong, int> IsAnimatorEnabledNative;
@@ -55,6 +58,7 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<Vec3> GetCameraPositionNative;
     private static delegate* unmanaged[Cdecl]<Vec3> GetMouseDeltaNative;
     private static delegate* unmanaged[Cdecl]<Vec3, Vec3, float, ulong*, Vec3*, Vec3*, float*, uint*, int> RaycastNative;
+    private static delegate* unmanaged[Cdecl]<Vec3, Vec3, float, NativeRaycastHit*, int, int> RaycastAllNative;
     private static delegate* unmanaged[Cdecl]<Vec3, Vec3, Quat*, ulong*, int, int> OverlapBoxNative;
     private static delegate* unmanaged[Cdecl]<uint, ulong> ResolveBodyHandleNative;
     private static delegate* unmanaged[Cdecl]<ulong, Vec3, Quat*, float, void> MoveKinematicNative;
@@ -98,6 +102,17 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> StorageReadBytesNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, byte*, int, int> StorageWriteBytesNative;
     private static delegate* unmanaged[Cdecl]<byte*, int, int> StorageDeleteNative;
+    private static delegate* unmanaged[Cdecl]<byte*, int, int> GetLastSceneInstanceErrorNative;
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct NativeRaycastHit
+    {
+        internal ulong Handle;
+        internal Vec3 Point;
+        internal Vec3 Normal;
+        internal float Distance;
+        internal uint BodyId;
+    }
 
     private readonly struct UiClickEntry(ulong nativeId, Action callback)
     {
@@ -147,6 +162,8 @@ internal static unsafe class Native
         GetSceneInstanceObjectCountNative != null &&
         GetSceneInstanceObjectHandleNative != null &&
         GetSceneInstanceObjectLocalIdNative != null &&
+        GetSceneInstanceObjectParentLocalIdNative != null &&
+        GetLastSceneInstanceErrorNative != null &&
         GetSceneInstanceObjectComponentCountNative != null &&
         GetSceneInstanceComponentTypeNative != null &&
         GetSceneInstanceComponentPropertyCountNative != null &&
@@ -154,9 +171,10 @@ internal static unsafe class Native
         GetSceneInstancePropertyBoolNative != null && GetSceneInstancePropertyInt64Native != null &&
         GetSceneInstancePropertyFloatNative != null && GetSceneInstancePropertyStringNative != null &&
         GetSceneInstancePropertyVec3Native != null && GetSceneInstancePropertyEntityNative != null &&
-        RaycastNative != null && OverlapBoxNative != null &&
+        RaycastNative != null && RaycastAllNative != null && OverlapBoxNative != null &&
         ResolveBodyHandleNative != null && MoveKinematicNative != null &&
         GetPositionNative != null && SetPositionNative != null &&
+        GetScaleNative != null && SetScaleNative != null &&
         GetMeshCountNative != null && IsVisibleNative != null && SetVisibleNative != null &&
         GetNodeCountNative != null && GetNodeInfoNative != null &&
         SetNodeVisibleNative != null && PlayStateNative != null &&
@@ -208,6 +226,12 @@ internal static unsafe class Native
             return OpenSceneInstanceNative(bytes, utf8.Length);
     }
 
+    internal static string? TakeLastSceneInstanceError()
+    {
+        var error = GetLastSceneInstanceError();
+        return string.IsNullOrEmpty(error) ? null : error;
+    }
+
     internal static void ReleaseSceneInstance(ulong token) => ReleaseSceneInstanceNative(token);
     internal static int GetSceneInstanceObjectCount(ulong token) =>
         GetSceneInstanceObjectCountNative(token);
@@ -215,6 +239,11 @@ internal static unsafe class Native
         GetSceneInstanceObjectHandleNative(token, index);
     internal static uint GetSceneInstanceObjectLocalId(ulong token, int index) =>
         GetSceneInstanceObjectLocalIdNative(token, index);
+    internal static uint GetSceneInstanceObjectParentLocalId(ulong token, int index) =>
+        GetSceneInstanceObjectParentLocalIdNative(token, index);
+
+    internal static string GetLastSceneInstanceError() =>
+        ReadBuffer((outBytes, cap) => GetLastSceneInstanceErrorNative(outBytes, cap));
     internal static int GetSceneInstanceObjectComponentCount(ulong token, int index) =>
         GetSceneInstanceObjectComponentCountNative(token, index);
     internal static string GetSceneInstanceComponentType(ulong token, int objectIndex, int componentIndex) =>
@@ -293,6 +322,9 @@ internal static unsafe class Native
 
     internal static void SetRotation(ulong handle, Quat rotation) => SetRotationNative(handle, &rotation);
 
+    internal static Vec3 GetScale(ulong handle) => GetScaleNative(handle);
+    internal static void SetScale(ulong handle, Vec3 scale) => SetScaleNative(handle, scale);
+
     internal static void SetCameraTransform(Vec3 position, Quat rotation) => SetCameraTransformNative(position, &rotation);
     internal static void SetCameraFov(float fov) => SetCameraFovNative(fov);
     internal static Vec3 GetCameraPosition() => GetCameraPositionNative();
@@ -314,6 +346,22 @@ internal static unsafe class Native
         distance = distanceValue;
         bodyId = bodyIdValue;
         return hit;
+    }
+
+    internal static unsafe NativeRaycastHit[] RaycastAll(Vec3 origin, Vec3 direction, float maxDistance)
+    {
+        var count = RaycastAllNative(origin, direction, maxDistance, null, 0);
+        if (count <= 0)
+            return Array.Empty<NativeRaycastHit>();
+        var hits = new NativeRaycastHit[count];
+        fixed (NativeRaycastHit* output = hits)
+        {
+            var written = RaycastAllNative(origin, direction, maxDistance, output, hits.Length);
+            if (written < 0) return Array.Empty<NativeRaycastHit>();
+            if (written < hits.Length)
+                Array.Resize(ref hits, written);
+        }
+        return hits;
     }
 
     internal static unsafe ulong[] OverlapBox(Vec3 center, Vec3 halfExtents, Quat rotation)

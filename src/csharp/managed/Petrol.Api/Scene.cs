@@ -25,8 +25,9 @@ public static class Scene
     }
 
     // Creates an isolated interactive scene instance with its own LocalId -> GameObject map,
-    // components and Schedule timers. Supports mount:// URIs and plain resource paths.
-    public static SceneInstance? Instantiate(string assetPath)
+    // components and Schedule timers. Supports mount:// URIs and plain resource paths for both
+    // Scene and Prefab resources. Nested prefabs are expanded with cycle/depth protection.
+    public static SceneInstance? Instantiate(string assetPath, InstantiateOptions? options = null)
     {
         if (s_clearing)
             throw new InvalidOperationException("The scene is being cleared.");
@@ -34,11 +35,16 @@ public static class Scene
             return null;
         var token = Native.OpenSceneInstance(assetPath);
         if (token == 0)
+        {
+            var error = Native.TakeLastSceneInstanceError();
+            if (!string.IsNullOrEmpty(error))
+                throw new InvalidOperationException(error);
             return null;
+        }
         SceneInstance? instance = null;
         try
         {
-            instance = new SceneInstance(token);
+            instance = new SceneInstance(token, options);
             instance.BuildFromNative();
             s_instances.Add(instance);
             return instance;
@@ -102,6 +108,7 @@ public static class Scene
 
     internal static void EngineUpdate(float dt)
     {
+        Time.Advance(dt);
         Tick(static (component, step) => component.OnUpdate(step), dt);
         foreach (var instance in s_instances.ToArray())
         {
@@ -171,6 +178,7 @@ public static class Scene
         DestroyAllInstances();
         Clear();
         s_engineFixedAccumulator = 0;
+        Time.Reset();
     }
 
     internal static void EngineShutdown()
@@ -178,6 +186,7 @@ public static class Scene
         DestroyAllInstances();
         Clear();
         s_engineFixedAccumulator = 0;
+        Time.Reset();
     }
 
     private static void DestroyAllInstances()
@@ -213,12 +222,14 @@ public sealed class GameObject
         Handle = handle;
         Transform = new Transform(handle);
         Animator = new Animator(handle);
+        Tags = new TagSet();
     }
 
     public ulong Handle { get; }
     public string Name => Native.GetName(Handle);
     public Transform Transform { get; }
     public Animator Animator { get; }
+    public TagSet Tags { get; }
     public SceneInstance? SceneInstance { get; internal set; }
     public int MeshCount => Native.GetMeshCount(Handle);
     public bool Visible
@@ -328,6 +339,12 @@ public sealed class Transform
     {
         get => Native.GetRotation(_handle);
         set => Native.SetRotation(_handle, value);
+    }
+
+    public Vec3 Scale
+    {
+        get => Native.GetScale(_handle);
+        set => Native.SetScale(_handle, value);
     }
 
     public void MoveKinematic(Vec3 targetPosition, Quat targetRotation, float dt) =>

@@ -75,6 +75,13 @@ namespace csharp {
         [[nodiscard]] std::optional<core::SceneAsset> resolveScene(std::string_view path);
         [[nodiscard]] std::optional<core::SceneAsset> resolveScene(
             std::string_view path, const core::package::ResourceResolveContext& context);
+        [[nodiscard]] std::optional<core::SceneAsset> resolvePrefab(std::string_view path);
+        [[nodiscard]] std::optional<core::SceneAsset> resolvePrefab(
+            std::string_view path, const core::package::ResourceResolveContext& context);
+        // Resolves either a Scene or Prefab resource (scene wins when both exist).
+        [[nodiscard]] std::optional<core::SceneAsset> resolveSceneAsset(std::string_view path);
+        [[nodiscard]] std::optional<core::SceneAsset> resolveSceneAsset(
+            std::string_view path, const core::package::ResourceResolveContext& context);
 
         // Idstring-keyed scene/unit/model lookup (Scene::spawnUnit/spawnAsset pass hashed ids).
         [[nodiscard]] std::optional<core::SceneAsset> resolveSceneByHash(uint64_t pathHash);

@@ -60,6 +60,8 @@ namespace csharp {
         constexpr char ColliderTriggerTag[4] = {'T', 'R', 'G', '1'};
         constexpr char MaterialExtensionTag[4] = {'M', 'A', 'T', '2'};
         constexpr char EntityExtensionTag[4] = {'E', 'N', 'X', '1'};
+        constexpr char EntityPrefabExtensionTag[4] = {'E', 'N', 'X', '2'};
+        constexpr char SceneAssetMetaTag[4] = {'S', 'A', 'M', '1'};
         constexpr uint32_t MaxTextureDimension = 16384;
         constexpr uint32_t MaxMaterialTextures = 256;
         constexpr uint32_t MaxMaterialFlags = 256;
@@ -804,10 +806,47 @@ namespace csharp {
             return asset;
         }
 
+        bool readSceneProperty(WireReader& reader, core::SceneProperty& property) {
+            property.name = reader.string();
+            if (!reader.ok()) return false;
+            const uint8_t kind = reader.u8();
+            if (!reader.ok()) return false;
+            switch (kind) {
+            case 0:
+                property.value = reader.boolean();
+                break;
+            case 1:
+                property.value = static_cast<int64_t>(reader.u64());
+                break;
+            case 2: {
+                const float value = reader.f32();
+                if (!reader.ok() || !std::isfinite(value)) {
+                    reader.fail();
+                    return false;
+                }
+                property.value = value;
+                break;
+            }
+            case 3:
+                property.value = reader.string();
+                break;
+            case 4:
+                property.value = readVec3(reader);
+                break;
+            case 5:
+                property.value = core::SceneEntityRef{reader.u32()};
+                break;
+            default:
+                reader.fail();
+                return false;
+            }
+            return reader.ok();
+        }
+
         std::optional<core::SceneAsset> parseSceneBody(WireReader& reader) {
             core::SceneAsset asset;
             const uint8_t kind = reader.u8();
-            if (!reader.ok() || kind > 1) return std::nullopt;
+            if (!reader.ok() || kind > 2) return std::nullopt;
             asset.kind = static_cast<core::SceneAssetKind>(kind);
             asset.sourcePath = reader.string();
             if (!reader.ok()) return std::nullopt;
@@ -1210,38 +1249,7 @@ namespace csharp {
                         component.properties.reserve(propertyCount);
                         for (uint32_t pi = 0; pi < propertyCount; ++pi) {
                             core::SceneProperty property;
-                            property.name = reader.string();
-                            if (!reader.ok()) return std::nullopt;
-                            const uint8_t kind = reader.u8();
-                            if (!reader.ok()) return std::nullopt;
-                            switch (kind) {
-                            case 0:
-                                property.value = reader.boolean();
-                                break;
-                            case 1:
-                                property.value = static_cast<int64_t>(reader.u64());
-                                break;
-                            case 2:
-                                property.value = reader.f32();
-                                if (!reader.ok() || !std::isfinite(std::get<float>(property.value))) {
-                                    reader.fail();
-                                    return std::nullopt;
-                                }
-                                break;
-                            case 3:
-                                property.value = reader.string();
-                                break;
-                            case 4:
-                                property.value = readVec3(reader);
-                                break;
-                            case 5:
-                                property.value = core::SceneEntityRef{reader.u32()};
-                                break;
-                            default:
-                                reader.fail();
-                                return std::nullopt;
-                            }
-                            if (!reader.ok()) return std::nullopt;
+                            if (!readSceneProperty(reader, property)) return std::nullopt;
                             component.properties.push_back(std::move(property));
                         }
                         entity.components.push_back(std::move(component));
@@ -1249,7 +1257,27 @@ namespace csharp {
                     if (!reader.ok()) return std::nullopt;
                 }
 
+                // Optional nested-prefab extension (ENX2). Older payloads have no tag here.
+                if (reader.tryTag(EntityPrefabExtensionTag)) {
+                    entity.prefabUri = reader.string();
+                    uint32_t overrideCount = 0;
+                    if (!readCount(reader, overrideCount, MaxSceneComponentProperties))
+                        return std::nullopt;
+                    entity.prefabOverrides.reserve(overrideCount);
+                    for (uint32_t oi = 0; oi < overrideCount; ++oi) {
+                        core::SceneProperty property;
+                        if (!readSceneProperty(reader, property)) return std::nullopt;
+                        entity.prefabOverrides.push_back(std::move(property));
+                    }
+                }
+
                 asset.entities.push_back(std::move(entity));
+            }
+            // Optional asset-level metadata (title/group). Older payloads end after entities.
+            if (reader.tryTag(SceneAssetMetaTag)) {
+                asset.title = reader.string();
+                asset.group = reader.string();
+                if (!reader.ok()) return std::nullopt;
             }
             return asset;
         }
@@ -1259,7 +1287,8 @@ namespace csharp {
             if (payload.empty() || payload.size() > MaxBuiltResourcePayloadBytes)
                 return std::nullopt;
             if (type != ResourceType::Model && type != ResourceType::Texture &&
-                type != ResourceType::Material && type != ResourceType::Scene)
+                type != ResourceType::Material && type != ResourceType::Scene &&
+                type != ResourceType::Prefab)
                 return std::nullopt;
             WireReader reader(payload);
             if (!reader.magic()) return std::nullopt;
@@ -1286,9 +1315,12 @@ namespace csharp {
                 result.material = std::move(material);
                 break;
             }
-            case ResourceType::Scene: {
+            case ResourceType::Scene:
+            case ResourceType::Prefab: {
                 auto scene = parseSceneBody(reader);
                 if (!scene || !reader.finish()) return std::nullopt;
+                if (type == ResourceType::Prefab && scene->kind != core::SceneAssetKind::Prefab)
+                    return std::nullopt;
                 result.scene = std::move(*scene);
                 break;
             }
@@ -1416,7 +1448,8 @@ namespace csharp {
                     if (resourceType != static_cast<int32_t>(ResourceType::Model) &&
                         resourceType != static_cast<int32_t>(ResourceType::Texture) &&
                         resourceType != static_cast<int32_t>(ResourceType::Material) &&
-                        resourceType != static_cast<int32_t>(ResourceType::Scene))
+                        resourceType != static_cast<int32_t>(ResourceType::Scene) &&
+                        resourceType != static_cast<int32_t>(ResourceType::Prefab))
                         return 0;
                     try {
                         activeBuiltResource->resourceType = resourceType;

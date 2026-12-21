@@ -126,9 +126,9 @@ namespace {
                 resetTriggered = true;
             }
         }
-        require(resetTriggered, "Scene instance tests did not finish before the reset");
-
         const auto output = capture.text();
+        require(resetTriggered, "Scene instance tests did not finish before the reset:\n" + output);
+
         require(output.find("FAIL:") == std::string::npos,
                 "Scene instance test reported a failure:\n" + output);
         require(output.find("scene test1 pass") != std::string::npos &&

@@ -87,6 +87,54 @@ public sealed class SceneTestMount : BaseGameMount
             button.AddComponent("test.interactable");
             return scene.Build();
         });
+
+        context.RegisterResourceLoader(ResourceType.Prefab, "built/prefab_leaf", () =>
+        {
+            var prefab = new PrefabBuilder { Title = "Probe Leaf", Group = "Tests" };
+            prefab.Root.AddComponent("test.prefab_probe")
+                .Set("label", "leaf")
+                .Set("value", 1);
+            var child = prefab.AddChild("child");
+            child.LocalId = 2;
+            child.AddComponent("test.prefab_probe")
+                .Set("label", "child")
+                .Set("value", 2);
+            return prefab.Build();
+        });
+
+        context.RegisterResourceLoader(ResourceType.Prefab, "built/prefab_nested", () =>
+        {
+            var prefab = new PrefabBuilder { Title = "Probe Nested", Group = "Tests" };
+            prefab.Root.AddComponent("test.prefab_probe")
+                .Set("label", "nested")
+                .Set("value", 10);
+            var leaf = prefab.AddChild("leaf");
+            leaf.SetPrefab("built/prefab_leaf").Override("label", "nested_leaf");
+            return prefab.Build();
+        });
+
+        context.RegisterResourceLoader(ResourceType.Prefab, "built/prefab_cycle_a", () =>
+        {
+            var prefab = new PrefabBuilder { Title = "Cycle A" };
+            prefab.Root.SetPrefab("built/prefab_cycle_b");
+            return prefab.Build();
+        });
+
+        context.RegisterResourceLoader(ResourceType.Prefab, "built/prefab_cycle_b", () =>
+        {
+            var prefab = new PrefabBuilder { Title = "Cycle B" };
+            prefab.Root.SetPrefab("built/prefab_cycle_a");
+            return prefab.Build();
+        });
+
+        context.RegisterResourceLoader(ResourceType.Scene, "built/prefab_scene", () =>
+        {
+            var scene = new SceneBuilder { Kind = SceneAssetKind.Scene };
+            var probe = scene.AddEntity("probe");
+            probe.Position = new Vec3(10f, 0f, 0f);
+            probe.SetPrefab("built/prefab_nested").Override("label", "from_scene");
+            return scene.Build();
+        });
     }
 
     private static SceneColliderBuilder BoxCollider(Vec3 halfExtents, bool dynamic = false,
