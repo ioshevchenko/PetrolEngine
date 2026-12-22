@@ -514,6 +514,8 @@ public:
     static void setClipResolver(animation::AnimationClipResolver resolver);
     // Test-only process-wide read seam used to exercise retry behavior without an asset source.
     static void setResourceReaderForTest(ResourceReadFn reader);
+    // Releases process-wide animation caches and hooks before dynamic module DLLs unload.
+    static void clearGlobalCaches();
 
     // ---- Modifiers ----
     // machine:get_modifier(name): the persistent instance, created lazily with the record. Resolved

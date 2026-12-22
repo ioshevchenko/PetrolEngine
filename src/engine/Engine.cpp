@@ -9,6 +9,7 @@
 #include "core/Diagnostics/FrameProfiler.hpp"
 #include "core/Math/Hash64.hpp"
 #include "core/Package/MountManager.hpp"
+#include "render/AnimationStateMachine.hpp"
 #include "world/SessionLifecycle.hpp"
 #include "PauseGating.hpp"
 #include "ManagedSceneRuntime.hpp"
@@ -225,6 +226,7 @@ namespace core {
         managedSceneRuntime().shutdown();
         m_light_intensity_db.reset();
         m_world.reset();
+        render::AnimationStateMachine::clearGlobalCaches();
         m_input_manager.reset();
         m_launchArgs.reset();
         m_package_manager.reset();

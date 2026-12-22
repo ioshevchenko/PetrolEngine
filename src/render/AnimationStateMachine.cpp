@@ -160,6 +160,17 @@ void AnimationStateMachine::setResourceReaderForTest(ResourceReadFn reader) {
     s_resourceReaderForTest = std::move(reader);
 }
 
+void AnimationStateMachine::clearGlobalCaches() {
+    s_blendSetsByDef.clear();
+    s_animClips.clear();
+    s_ikModifiers.clear();
+    s_rootGroupsByDef.clear();
+    s_modifierSerial = 0;
+    s_resourceReaderForTest = {};
+    s_assetSource.reset();
+    s_clipResolver = {};
+}
+
 void AnimationStateMachine::setBehaviorOptions(const AnimationBehaviorOptions& options) {
     m_behavior = options;
     for (auto& [segmentHash, seg] : m_segments) {
@@ -402,7 +413,8 @@ std::shared_ptr<const std::vector<IkModifier>> AnimationStateMachine::loadIkModi
             list->push_back(std::move(mod));
     }
     s_blendSetsByDef[pathHash] = std::move(blendSets);
-    if (definition.rootGroup) s_rootGroupsByDef[pathHash] = std::move(definition.rootGroup);
+    if (definition.rootGroup)
+        s_rootGroupsByDef[pathHash] = std::make_shared<RootGroup>(*definition.rootGroup);
     s_ikModifiers[pathHash] = list;
     return list;
 }
