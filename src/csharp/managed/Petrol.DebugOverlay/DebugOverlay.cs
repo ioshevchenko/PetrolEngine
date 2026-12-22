@@ -35,6 +35,8 @@ public sealed class DebugOverlay : GameMode
             SetDockOpen(!_dockOpen);
         if (Input.IsKeyPressed("F2"))
             SetProfilerOpen(!_profilerOpen);
+        if (_mountsOpen && _dockOpen && Input.IsKeyPressed("E"))
+            _mounts?.InteractWithScene();
 
         var objects = Scene.FindAll();
         _hud?.Update(dt, objects.Count, _dockOpen);

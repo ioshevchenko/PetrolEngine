@@ -144,6 +144,17 @@
                     <div id="states_list"></div>
                 </div>
             </div>
+
+            <!-- Component: Managed C# components and [Property] fields -->
+            <div id="comp_components" class="comp-card">
+                <div class="comp-header">
+                    <span id="toggle_components" class="comp-toggle wide">
+                        <span id="fold_components" class="fold-arrow">v</span>
+                        <span class="comp-title">Components</span>
+                    </span>
+                </div>
+                <div id="components_list" class="comp-body"></div>
+            </div>
         </div>
     </div>
 
@@ -165,6 +176,19 @@
             <span class="dock-title">Mounted Content</span>
         </div>
         <div id="mounts_list"></div>
+        <div id="maps_section">
+            <div class="sub-title">Maps</div>
+            <div class="search-bar">
+                <input type="text" id="map_uri" class="search-input" value="mount://hl2/maps/d1_trainstation_05"/>
+            </div>
+            <div class="action-bar">
+                <span id="map_load" class="btn-sm">Load</span>
+                <span id="map_unload" class="btn-sm">Unload</span>
+                <span id="map_teleport" class="btn-sm">Teleport</span>
+                <span id="map_interact" class="btn-sm">Interact (E)</span>
+            </div>
+            <div id="map_status" class="empty-note">No map loaded</div>
+        </div>
     </div>
 </body>
 </rml>

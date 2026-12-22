@@ -13,10 +13,15 @@ internal sealed class MountsPanel
     private readonly List<ulong> _clickTokens = new();
     private float _elapsed = RefreshInterval;
     private string? _lastListRml;
+    private SceneInstance? _activeMap;
 
     public MountsPanel(UiDocument document)
     {
         _document = document;
+        _document.OnClick("map_load", LoadMapFromInput);
+        _document.OnClick("map_unload", UnloadMap);
+        _document.OnClick("map_teleport", TeleportToSpawn);
+        _document.OnClick("map_interact", InteractWithScene);
     }
 
     public void Invalidate()
@@ -85,6 +90,11 @@ internal sealed class MountsPanel
     public void Detach()
     {
         ClearClickTokens();
+        if (_activeMap is not null)
+        {
+            if (_activeMap.IsAlive) _activeMap.Destroy();
+            _activeMap = null;
+        }
     }
 
     private void ToggleMount(string mountId, bool currentlyMounted)
@@ -94,6 +104,149 @@ internal sealed class MountsPanel
         else
             Mounts.Enable(mountId);
         Invalidate();
+    }
+
+    private void SetMapStatus(string text)
+    {
+        _document.SetText("map_status", text);
+    }
+
+    private void LoadMapFromInput()
+    {
+        var uri = _document.GetValue("map_uri").Trim();
+        if (string.IsNullOrEmpty(uri))
+        {
+            SetMapStatus("Enter a scene URI, for example mount://hl2/maps/d1_trainstation_05");
+            return;
+        }
+        var mountId = ExtractMountId(uri);
+        if (!string.IsNullOrEmpty(mountId) && !Mounts.IsMounted(mountId))
+        {
+            if (!Mounts.Enable(mountId))
+            {
+                SetMapStatus($"Could not enable mount '{mountId}'");
+                return;
+            }
+        }
+        UnloadMap(silent: true);
+        try
+        {
+            _activeMap = Scene.Instantiate(uri);
+        }
+        catch (Exception error)
+        {
+            _activeMap = null;
+            SetMapStatus("Load failed: " + error.Message);
+            Engine.Log("MapsPanel: " + error);
+            return;
+        }
+        if (_activeMap is null || !_activeMap.IsAlive)
+        {
+            _activeMap = null;
+            SetMapStatus($"Scene.Instantiate('{uri}') returned null");
+            return;
+        }
+        SetMapStatus($"Loaded {uri} ({_activeMap.Objects.Count} objects)");
+    }
+
+    private static string? ExtractMountId(string uri)
+    {
+        const string scheme = "mount://";
+        if (!uri.StartsWith(scheme, StringComparison.OrdinalIgnoreCase))
+            return null;
+        var rest = uri[scheme.Length..];
+        var slash = rest.IndexOf('/');
+        if (slash <= 0) return null;
+        return rest[..slash];
+    }
+
+    private void UnloadMap()
+    {
+        UnloadMap(silent: false);
+    }
+
+    private void UnloadMap(bool silent)
+    {
+        if (_activeMap is not null)
+        {
+            if (_activeMap.IsAlive) _activeMap.Destroy();
+            _activeMap = null;
+            if (!silent) SetMapStatus("Unloaded map");
+        }
+        else if (!silent)
+        {
+            SetMapStatus("No map loaded");
+        }
+    }
+
+    private void TeleportToSpawn()
+    {
+        if (_activeMap is null || !_activeMap.IsAlive)
+        {
+            SetMapStatus("No map loaded");
+            return;
+        }
+        const float eyeHeight = 64f * 2.54f;
+        var position = new Vec3(0f, 0f, 0f);
+        var found = false;
+        foreach (var obj in _activeMap.Objects)
+        {
+            var spawn = obj.GetComponent<SceneSpawnPoint>();
+            if (spawn is null) continue;
+            position = spawn.Position;
+            found = true;
+            break;
+        }
+        if (!found)
+        {
+            foreach (var obj in _activeMap.Objects)
+            {
+                if (obj.Name == "info_player_start")
+                {
+                    position = obj.Transform.Position;
+                    found = true;
+                    break;
+                }
+            }
+        }
+        if (!found && _activeMap.Objects.Count > 0)
+        {
+            position = _activeMap.Objects[0].Transform.Position;
+            found = true;
+        }
+        if (!found)
+        {
+            SetMapStatus("Map has no objects to teleport to");
+            return;
+        }
+        var eye = new Vec3(position.X, position.Y, position.Z + eyeHeight);
+        Camera.SetTransform(eye, Quat.Identity);
+        SetMapStatus($"Teleported to {eye.X:0.0}, {eye.Y:0.0}, {eye.Z:0.0}");
+    }
+
+    internal void InteractWithScene()
+    {
+        if (_activeMap is null || !_activeMap.IsAlive)
+        {
+            SetMapStatus("No map loaded");
+            return;
+        }
+        var origin = Camera.GetPosition();
+        var rotation = Camera.GetRotation();
+        var forward = Rotate(rotation, new Vec3(0f, 1f, 0f));
+        var hit = Scene.TryInteract(origin, forward, 200f);
+        SetMapStatus(hit ? "Interacted (E) hit a target" : "Interact (E): nothing within 200cm");
+    }
+
+    private static Vec3 Rotate(Quat q, Vec3 v)
+    {
+        var tx = 2f * (q.Y * v.Z - q.Z * v.Y);
+        var ty = 2f * (q.Z * v.X - q.X * v.Z);
+        var tz = 2f * (q.X * v.Y - q.Y * v.X);
+        return new Vec3(
+            v.X + q.W * tx + (q.Y * tz - q.Z * ty),
+            v.Y + q.W * ty + (q.Z * tx - q.X * tz),
+            v.Z + q.W * tz + (q.X * ty - q.Y * tx));
     }
 
     private void ClearClickTokens()

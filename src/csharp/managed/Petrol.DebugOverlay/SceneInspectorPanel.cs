@@ -25,6 +25,7 @@ internal sealed class SceneInspectorPanel
     private readonly List<ulong> _stateRowTokens = new();
     private readonly List<ulong> _redirectTokens = new();
     private readonly List<ulong> _varTokens = new();
+    private readonly List<ulong> _componentTokens = new();
     private readonly List<GameObject> _filtered = new();
     private readonly HashSet<ulong> _expandedHandles = new();
 
@@ -64,6 +65,7 @@ internal sealed class SceneInspectorPanel
     private string? _lastVarsRml;
     private string? _lastStatesRml;
     private bool? _lastStateButtonsVisible;
+    private string? _lastComponentsRml;
 
     public SceneInspectorPanel(UiDocument document)
     {
@@ -135,6 +137,7 @@ internal sealed class SceneInspectorPanel
         ClearTokens(_stateRowTokens);
         ClearTokens(_redirectTokens);
         ClearTokens(_varTokens);
+        ClearTokens(_componentTokens);
     }
 
     private void BuildFilteredList(IReadOnlyList<GameObject> objects)
@@ -403,6 +406,122 @@ internal sealed class SceneInspectorPanel
 
         // Component 3: Animator (only visible when object has animator data)
         UpdateAnimatorCard(selected);
+
+        // Component 4: Managed C# components and [Property] fields
+        UpdateComponentsCard(selected);
+    }
+
+    private void UpdateComponentsCard(GameObject selected)
+    {
+        var components = selected.GetComponents<Component>();
+        var builder = new StringBuilder(Math.Max(1, components.Count) * 160);
+        if (components.Count == 0)
+        {
+            builder.Append("<div class=\"empty-note\">No C# components</div>");
+        }
+        else
+        {
+            for (var ci = 0; ci < components.Count; ++ci)
+            {
+                var component = components[ci];
+                var typeName = string.IsNullOrEmpty(component.TypeId)
+                    ? "Component"
+                    : component.TypeId;
+                var cIdx = ci.ToString(CultureInfo.InvariantCulture);
+                builder.Append("<div class=\"prop-row\"><span class=\"prop-key\">")
+                    .Append(UI.EscapeRml(DebugOverlay.Truncate(typeName, 28)))
+                    .Append("</span><span id=\"comp_en_")
+                    .Append(cIdx)
+                    .Append("\" class=\"")
+                    .Append(component.Enabled ? "btn-mini active" : "btn-mini")
+                    .Append("\">")
+                    .Append(component.Enabled ? "Enabled" : "Disabled")
+                    .Append("</span></div>");
+
+                var props = component.Properties;
+                for (var pi = 0; pi < props.Count; ++pi)
+                {
+                    var prop = props[pi];
+                    var pIdx = pi.ToString(CultureInfo.InvariantCulture);
+                    builder.Append("<div class=\"prop-row\"><span class=\"prop-key\">")
+                        .Append(UI.EscapeRml(DebugOverlay.Truncate(prop.Name, 22)))
+                        .Append("</span>");
+                    switch (prop.Kind)
+                    {
+                    case ComponentPropertyKind.Bool:
+                        builder.Append("<span id=\"cprop_bool_")
+                            .Append(cIdx).Append('_').Append(pIdx)
+                            .Append("\" class=\"btn-mini\">")
+                            .Append(prop.FormatValue())
+                            .Append("</span>");
+                        break;
+                    case ComponentPropertyKind.Int:
+                    case ComponentPropertyKind.Long:
+                    case ComponentPropertyKind.Float:
+                    case ComponentPropertyKind.String:
+                        builder.Append("<input type=\"text\" id=\"cprop_in_")
+                            .Append(cIdx).Append('_').Append(pIdx)
+                            .Append("\" class=\"num-input\" value=\"")
+                            .Append(UI.EscapeRml(prop.FormatValue()))
+                            .Append("\"/><span id=\"cprop_set_")
+                            .Append(cIdx).Append('_').Append(pIdx)
+                            .Append("\" class=\"btn-mini\">Set</span>");
+                        break;
+                    default:
+                        builder.Append("<span class=\"prop-val\">")
+                            .Append(UI.EscapeRml(prop.FormatValue()))
+                            .Append("</span>");
+                        break;
+                    }
+                    builder.Append("</div>");
+                }
+            }
+        }
+
+        var rml = builder.ToString();
+        if (string.Equals(_lastComponentsRml, rml, StringComparison.Ordinal))
+            return;
+        ClearTokens(_componentTokens);
+        _lastComponentsRml = rml;
+        _document.SetInnerRml("components_list", rml);
+
+        for (var ci = 0; ci < components.Count; ++ci)
+        {
+            var component = components[ci];
+            var cIdx = ci.ToString(CultureInfo.InvariantCulture);
+            var enabledToken = _document.OnClick("comp_en_" + cIdx, () =>
+            {
+                component.Enabled = !component.Enabled;
+                Invalidate();
+            });
+            if (enabledToken != 0) _componentTokens.Add(enabledToken);
+
+            var props = component.Properties;
+            for (var pi = 0; pi < props.Count; ++pi)
+            {
+                var prop = props[pi];
+                var pIdx = pi.ToString(CultureInfo.InvariantCulture);
+                if (prop.Kind == ComponentPropertyKind.Bool)
+                {
+                    var boolToken = _document.OnClick("cprop_bool_" + cIdx + "_" + pIdx, () =>
+                    {
+                        prop.TryToggleBool();
+                        Invalidate();
+                    });
+                    if (boolToken != 0) _componentTokens.Add(boolToken);
+                }
+                else if (prop.Kind is ComponentPropertyKind.Int or ComponentPropertyKind.Long
+                         or ComponentPropertyKind.Float or ComponentPropertyKind.String)
+                {
+                    var setToken = _document.OnClick("cprop_set_" + cIdx + "_" + pIdx, () =>
+                    {
+                        var text = _document.GetValue("cprop_in_" + cIdx + "_" + pIdx);
+                        if (prop.TrySetFromString(text)) Invalidate();
+                    });
+                    if (setToken != 0) _componentTokens.Add(setToken);
+                }
+            }
+        }
     }
 
     private void UpdateAnimatorCard(GameObject selected)
