@@ -226,6 +226,7 @@ private:
     std::vector<GameObject*> m_hierarchyChildren;
     core::math::Vector3 m_hierarchyLocalPosition;
     core::math::Quaternion m_hierarchyLocalRotation = core::math::Quaternion::identity();
+    bool m_externalTeleport = false;
     void propagateHierarchy(float dt);
     void syncKinematicBodiesFromTransform(float dt);
     void detachHierarchyForTeardown();
@@ -713,6 +714,12 @@ public:
     // hierarchy-aware path. Explicit SceneNode::setPosition/setRotation remain local.
     void setPosition(const core::math::Vector3& pos) { setWorldPosition(pos); }
     void setRotation(const core::math::Quaternion& rot) { setWorldRotation(rot); }
+    void markExternalTeleport() { m_externalTeleport = true; }
+    bool consumeExternalTeleport() {
+        const bool was = m_externalTeleport;
+        m_externalTeleport = false;
+        return was;
+    }
 
     void addModelRoot(SceneNode* root) { if (root) m_modelRoots.push_back(root); }
     const std::vector<SceneNode*>& modelRoots() const { return m_modelRoots; }

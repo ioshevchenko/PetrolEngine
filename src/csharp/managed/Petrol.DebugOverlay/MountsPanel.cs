@@ -219,9 +219,25 @@ internal sealed class MountsPanel
             SetMapStatus("Map has no objects to teleport to");
             return;
         }
+        var feet = new Vec3(position.X, position.Y, position.Z + 5f);
         var eye = new Vec3(position.X, position.Y, position.Z + eyeHeight);
+        GameObject? player = null;
+        foreach (var obj in Scene.FindAll())
+        {
+            if (!obj.IsAlive) continue;
+            if (obj.Tags.Has("player") ||
+                obj.Name.Contains("fps_mover", StringComparison.OrdinalIgnoreCase))
+            {
+                player = obj;
+                break;
+            }
+        }
+        if (player is not null)
+            player.Transform.Position = feet;
         Camera.SetTransform(eye, Quat.Identity);
-        SetMapStatus($"Teleported to {eye.X:0.0}, {eye.Y:0.0}, {eye.Z:0.0}");
+        SetMapStatus(player is not null
+            ? $"Teleported player to {feet.X:0.0}, {feet.Y:0.0}, {feet.Z:0.0}"
+            : $"Teleported camera to {eye.X:0.0}, {eye.Y:0.0}, {eye.Z:0.0}");
     }
 
     internal void InteractWithScene()

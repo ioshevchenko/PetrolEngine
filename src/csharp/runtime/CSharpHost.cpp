@@ -811,8 +811,10 @@ namespace csharp {
             });
             add("SetPositionNative", [](uint64_t handle, Vec3 pos) {
                 nativeCall([&](State& state) {
-                    if (const auto unit = state.resolve(handle))
+                    if (const auto unit = state.resolve(handle)) {
                         unit->setWorldPosition({pos.x, pos.y, pos.z});
+                        unit->markExternalTeleport();
+                    }
                 });
             });
             add("GetRotationNative", [](uint64_t handle, Quat* output) {
