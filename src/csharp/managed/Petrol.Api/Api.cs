@@ -27,6 +27,7 @@ public static class Camera
     public static void SetTransform(Vec3 position, Quat rotation) => Native.SetCameraTransform(position, rotation);
     public static void SetFov(float fov) => Native.SetCameraFov(fov);
     public static Vec3 GetPosition() => Native.GetCameraPosition();
+    public static Quat GetRotation() => Native.GetCameraRotation();
 }
 
 public static class Debug

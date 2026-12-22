@@ -56,6 +56,7 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<Vec3, Quat*, void> SetCameraTransformNative;
     private static delegate* unmanaged[Cdecl]<float, void> SetCameraFovNative;
     private static delegate* unmanaged[Cdecl]<Vec3> GetCameraPositionNative;
+    private static delegate* unmanaged[Cdecl]<Quat*, void> GetCameraRotationNative;
     private static delegate* unmanaged[Cdecl]<Vec3> GetMouseDeltaNative;
     private static delegate* unmanaged[Cdecl]<Vec3, Vec3, float, ulong*, Vec3*, Vec3*, float*, uint*, int> RaycastNative;
     private static delegate* unmanaged[Cdecl]<Vec3, Vec3, float, NativeRaycastHit*, int, int> RaycastAllNative;
@@ -64,6 +65,14 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<ulong, Vec3, Quat*, float, void> MoveKinematicNative;
     private static delegate* unmanaged[Cdecl]<ulong, Vec3> GetPositionNative;
     private static delegate* unmanaged[Cdecl]<ulong, Vec3, void> SetPositionNative;
+    private static delegate* unmanaged[Cdecl]<ulong, ulong> GetParentNative;
+    private static delegate* unmanaged[Cdecl]<ulong, ulong, int> SetParentNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> GetChildCountNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int, ulong> GetChildHandleNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3> GetLocalPositionNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3, void> SetLocalPositionNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Quat*, void> GetLocalRotationNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Quat*, void> SetLocalRotationNative;
     private static delegate* unmanaged[Cdecl]<ulong, int> GetMeshCountNative;
     private static delegate* unmanaged[Cdecl]<ulong, int> IsVisibleNative;
     private static delegate* unmanaged[Cdecl]<ulong, int, void> SetVisibleNative;
@@ -156,6 +165,7 @@ internal static unsafe class Native
         SetVarNative != null && GetStatesNative != null &&
         GetStateNameNative != null &&
         SetCameraTransformNative != null && SetCameraFovNative != null && GetCameraPositionNative != null &&
+        GetCameraRotationNative != null &&
         GetMouseDeltaNative != null &&
         SpawnNative != null && LoadSceneNative != null &&
         OpenSceneInstanceNative != null && ReleaseSceneInstanceNative != null &&
@@ -174,6 +184,10 @@ internal static unsafe class Native
         RaycastNative != null && RaycastAllNative != null && OverlapBoxNative != null &&
         ResolveBodyHandleNative != null && MoveKinematicNative != null &&
         GetPositionNative != null && SetPositionNative != null &&
+        GetParentNative != null && SetParentNative != null &&
+        GetChildCountNative != null && GetChildHandleNative != null &&
+        GetLocalPositionNative != null && SetLocalPositionNative != null &&
+        GetLocalRotationNative != null && SetLocalRotationNative != null &&
         GetScaleNative != null && SetScaleNative != null &&
         GetMeshCountNative != null && IsVisibleNative != null && SetVisibleNative != null &&
         GetNodeCountNative != null && GetNodeInfoNative != null &&
@@ -328,6 +342,12 @@ internal static unsafe class Native
     internal static void SetCameraTransform(Vec3 position, Quat rotation) => SetCameraTransformNative(position, &rotation);
     internal static void SetCameraFov(float fov) => SetCameraFovNative(fov);
     internal static Vec3 GetCameraPosition() => GetCameraPositionNative();
+    internal static unsafe Quat GetCameraRotation()
+    {
+        Quat rotation = Quat.Identity;
+        GetCameraRotationNative(&rotation);
+        return rotation;
+    }
     internal static Vec3 GetMouseDelta() => GetMouseDeltaNative();
 
     internal static unsafe bool Raycast(Vec3 origin, Vec3 direction, float maxDistance,
@@ -386,6 +406,22 @@ internal static unsafe class Native
 
     internal static Vec3 GetPosition(ulong handle) => GetPositionNative(handle);
     internal static void SetPosition(ulong handle, Vec3 pos) => SetPositionNative(handle, pos);
+    internal static ulong GetParent(ulong handle) => GetParentNative(handle);
+    internal static bool SetParent(ulong handle, ulong parentHandle) =>
+        SetParentNative(handle, parentHandle) != 0;
+    internal static int GetChildCount(ulong handle) => GetChildCountNative(handle);
+    internal static ulong GetChildHandle(ulong handle, int index) =>
+        GetChildHandleNative(handle, index);
+    internal static Vec3 GetLocalPosition(ulong handle) => GetLocalPositionNative(handle);
+    internal static void SetLocalPosition(ulong handle, Vec3 pos) => SetLocalPositionNative(handle, pos);
+    internal static unsafe Quat GetLocalRotation(ulong handle)
+    {
+        Quat rotation = Quat.Identity;
+        GetLocalRotationNative(handle, &rotation);
+        return rotation;
+    }
+    internal static unsafe void SetLocalRotation(ulong handle, Quat rotation) =>
+        SetLocalRotationNative(handle, &rotation);
     internal static int GetMeshCount(ulong handle) => GetMeshCountNative(handle);
     internal static bool IsVisible(ulong handle) => IsVisibleNative(handle) != 0;
     internal static void SetVisible(ulong handle, bool visible) => SetVisibleNative(handle, visible ? 1 : 0);

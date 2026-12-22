@@ -18,6 +18,11 @@ namespace core {
         void (*shutdown)(void*) = nullptr;
         // Sensor enter/exit events drained right after PhysicsWorld::step().
         void (*triggerEvent)(void*, uint32_t, uint32_t, bool) = nullptr;
+        // Neutral interaction query used by external runtimes (e.g. Diesel Lua bindings).
+        bool (*tryInteract)(void*, float, float, float, float, float, float, float) = nullptr;
+        // Neutral Scene.Instantiate / SceneInstance.Destroy bridge returning an opaque token.
+        uint64_t (*instantiateScene)(void*, const char*, int32_t) = nullptr;
+        bool (*destroySceneInstance)(void*, uint64_t) = nullptr;
     };
 
     class ManagedSceneRuntimeRegistry {
@@ -65,6 +70,24 @@ namespace core {
         void dispatchTriggerEvent(uint32_t triggerBody, uint32_t otherBody, bool entered) {
             if (m_hooks.triggerEvent)
                 m_hooks.triggerEvent(m_hooks.context, triggerBody, otherBody, entered);
+        }
+
+        [[nodiscard]] bool hasInteractSink() const { return m_hooks.tryInteract != nullptr; }
+        bool interact(float ox, float oy, float oz, float dx, float dy, float dz, float maxDistance) {
+            return m_hooks.tryInteract &&
+                m_hooks.tryInteract(m_hooks.context, ox, oy, oz, dx, dy, dz, maxDistance);
+        }
+
+        [[nodiscard]] bool hasSceneInstanceSink() const {
+            return m_hooks.instantiateScene && m_hooks.destroySceneInstance;
+        }
+        uint64_t instantiateManagedScene(const char* uri, int32_t uriLength) {
+            if (!m_hooks.instantiateScene || !uri || uriLength <= 0) return 0;
+            return m_hooks.instantiateScene(m_hooks.context, uri, uriLength);
+        }
+        bool destroyManagedScene(uint64_t token) {
+            if (!m_hooks.destroySceneInstance || token == 0) return false;
+            return m_hooks.destroySceneInstance(m_hooks.context, token);
         }
 
     private:

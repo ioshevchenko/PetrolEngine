@@ -135,6 +135,26 @@ public sealed class SceneTestMount : BaseGameMount
             probe.SetPrefab("built/prefab_nested").Override("label", "from_scene");
             return scene.Build();
         });
+
+        context.RegisterResourceLoader(ResourceType.Scene, "built/feature_test", () =>
+        {
+            var scene = new SceneBuilder { Kind = SceneAssetKind.Scene };
+            var parent = scene.AddEntity("parent");
+            parent.Position = new Vec3(10f, 0f, 0f);
+            var child = scene.AddEntity("child");
+            child.Position = new Vec3(12f, 0f, 0f);
+            child.SetParent(parent);
+            child.Colliders.Add(BoxCollider(new Vec3(5f, 5f, 5f), keyframed: true));
+            child.AddComponent("test.feature")
+                .Set("label", "from_scene")
+                .Set("customName", 5)
+                .Set("big", 12345678901L)
+                .Set("speed", 2.5f)
+                .Set("active", true)
+                .Set("offset", new Vec3(1f, 2f, 3f))
+                .Set("target", parent);
+            return scene.Build();
+        });
     }
 
     private static SceneColliderBuilder BoxCollider(Vec3 halfExtents, bool dynamic = false,

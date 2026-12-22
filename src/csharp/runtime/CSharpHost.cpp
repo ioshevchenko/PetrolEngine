@@ -797,31 +797,7 @@ namespace csharp {
                                                        targetPosition.z};
                     const core::math::Quaternion rotation{targetRotation->x, targetRotation->y,
                                                           targetRotation->z, targetRotation->w};
-                    unit->setPosition(position);
-                    unit->setRotation(rotation);
-                    auto& phys = physics::PhysicsWorld::instance();
-                    if (!phys.ready()) return;
-                    for (auto& body : unit->physicsBodies()) {
-                        if (body.bodyId == physics::INVALID_BODY) continue;
-                        if (phys.getBodyMotionType(body.bodyId) != physics::MotionType::Kinematic)
-                            continue;
-                        core::math::Vector3 targetPos;
-                        core::math::Quaternion targetRot;
-                        unit->bodyTargetTransform(body, targetPos, targetRot);
-                        const bool useDelta = std::isfinite(dt) && dt > 0.f;
-                        if (useDelta) {
-                            // Activate the kinematic body and derive its kinematic velocity, then
-                            // snap it to the requested target immediately so ray/overlap queries
-                            // see the moved collider right away and the next step does not double
-                            // integrate the delta.
-                            phys.moveKinematic(body.bodyId, targetPos, targetRot, dt);
-                            phys.setBodyTransform(body.bodyId, targetPos, targetRot);
-                            phys.setBodyLinearVelocity(body.bodyId, {0.f, 0.f, 0.f});
-                            phys.setBodyAngularVelocity(body.bodyId, {0.f, 0.f, 0.f});
-                        } else {
-                            phys.setBodyTransform(body.bodyId, targetPos, targetRot);
-                        }
-                    }
+                    unit->moveKinematicTransform(position, rotation, dt);
                 });
             });
             add("GetPositionNative", [](uint64_t handle) {
@@ -835,7 +811,8 @@ namespace csharp {
             });
             add("SetPositionNative", [](uint64_t handle, Vec3 pos) {
                 nativeCall([&](State& state) {
-                    if (const auto unit = state.resolve(handle)) unit->setPosition({pos.x, pos.y, pos.z});
+                    if (const auto unit = state.resolve(handle))
+                        unit->setWorldPosition({pos.x, pos.y, pos.z});
                 });
             });
             add("GetRotationNative", [](uint64_t handle, Quat* output) {
@@ -848,8 +825,94 @@ namespace csharp {
             });
             add("SetRotationNative", [](uint64_t handle, const Quat* rotation) {
                 nativeCall([&](State& state) {
+                    if (rotation && std::isfinite(rotation->x) && std::isfinite(rotation->y) &&
+                        std::isfinite(rotation->z) && std::isfinite(rotation->w)) {
+                        if (const auto unit = state.resolve(handle))
+                            unit->setWorldRotation({rotation->x, rotation->y, rotation->z,
+                                                    rotation->w});
+                    }
+                });
+            });
+            add("GetParentNative", [](uint64_t handle) -> uint64_t {
+                return nativeCall([&](State& state) -> uint64_t {
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return 0;
+                    GameObject* parent = unit->hierarchyParent();
+                    if (!parent || parent->isDead() || !GameObject::isLive(parent)) return 0;
+                    try { return state.expose(parent->shared_from_this()); }
+                    catch (...) { return 0; }
+                });
+            });
+            add("SetParentNative", [](uint64_t handle, uint64_t parentHandle) -> int32_t {
+                return nativeCall([&](State& state) -> int32_t {
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return 0;
+                    if (parentHandle == 0)
+                        return unit->setHierarchyParent(nullptr) ? 1 : 0;
+                    const auto parent = state.resolve(parentHandle);
+                    if (!parent) return 0;
+                    return unit->setHierarchyParent(parent.get()) ? 1 : 0;
+                });
+            });
+            add("GetChildCountNative", [](uint64_t handle) -> int32_t {
+                return nativeCall([&](State& state) -> int32_t {
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return 0;
+                    int32_t count = 0;
+                    for (GameObject* child : unit->hierarchyChildren())
+                        if (child && !child->isDead() && GameObject::isLive(child)) ++count;
+                    return count;
+                });
+            });
+            add("GetChildHandleNative", [](uint64_t handle, int32_t index) -> uint64_t {
+                return nativeCall([&](State& state) -> uint64_t {
+                    if (index < 0) return 0;
+                    const auto unit = state.resolve(handle);
+                    if (!unit) return 0;
+                    int32_t current = 0;
+                    for (GameObject* child : unit->hierarchyChildren()) {
+                        if (!child || child->isDead() || !GameObject::isLive(child)) continue;
+                        if (current++ != index) continue;
+                        try { return state.expose(child->shared_from_this()); }
+                        catch (...) { return 0; }
+                    }
+                    return 0;
+                });
+            });
+            add("GetLocalPositionNative", [](uint64_t handle) {
+                return nativeCall([&](State& state) -> Vec3 {
+                    if (const auto unit = state.resolve(handle)) {
+                        const auto pos = unit->hierarchyLocalPosition();
+                        return {pos.x, pos.y, pos.z};
+                    }
+                    return {};
+                });
+            });
+            add("SetLocalPositionNative", [](uint64_t handle, Vec3 pos) {
+                nativeCall([&](State& state) {
+                    if (!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z))
+                        return;
                     if (const auto unit = state.resolve(handle))
-                        unit->setRotation({rotation->x, rotation->y, rotation->z, rotation->w});
+                        unit->setHierarchyLocalPosition({pos.x, pos.y, pos.z});
+                });
+            });
+            add("GetLocalRotationNative", [](uint64_t handle, Quat* output) {
+                nativeCall([&](State& state) {
+                    if (!output) return;
+                    if (const auto unit = state.resolve(handle)) {
+                        const auto rot = unit->hierarchyLocalRotation();
+                        *output = {rot.x, rot.y, rot.z, rot.w};
+                    }
+                });
+            });
+            add("SetLocalRotationNative", [](uint64_t handle, const Quat* rotation) {
+                nativeCall([&](State& state) {
+                    if (!rotation || !std::isfinite(rotation->x) || !std::isfinite(rotation->y) ||
+                        !std::isfinite(rotation->z) || !std::isfinite(rotation->w))
+                        return;
+                    if (const auto unit = state.resolve(handle))
+                        unit->setHierarchyLocalRotation(
+                            {rotation->x, rotation->y, rotation->z, rotation->w});
                 });
             });
             add("GetScaleNative", [](uint64_t handle) {
@@ -1132,6 +1195,17 @@ namespace csharp {
                         return {pos.x, pos.y, pos.z};
                     }
                     return {};
+                });
+            });
+            add("GetCameraRotationNative", [](Quat* output) {
+                nativeCall([&](State&) {
+                    if (!output) return;
+                    if (const auto* camera = activeCamera()) {
+                        const auto rot = camera->rotation();
+                        *output = {rot.x, rot.y, rot.z, rot.w};
+                    } else {
+                        *output = {0.f, 0.f, 0.f, 1.f};
+                    }
                 });
             });
             add("GetMouseDeltaNative", [] {

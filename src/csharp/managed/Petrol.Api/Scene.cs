@@ -1,11 +1,26 @@
 namespace Petrol;
 
+// Neutral spawn marker added by scene loaders (for example Source BSP maps) so overlay
+// tooling can teleport the camera to the map's actual spawn point.
+public sealed class SceneSpawnPoint : Component
+{
+    [Property] public Vec3 Position { get; set; }
+    [Property] public Vec3 Forward { get; set; } = new(1f, 0f, 0f);
+}
+
 public static class Scene
 {
     private static readonly Dictionary<ulong, GameObject> s_objects = new();
     private static readonly List<SceneInstance> s_instances = new();
     private static bool s_clearing;
     private static double s_engineFixedAccumulator;
+
+    internal static void EnsureBuiltinComponentsRegistered()
+    {
+        // Built-in neutral component used to carry map spawn metadata through SceneAssets.
+        if (!ComponentRegistry.IsRegistered("engine.spawn_point"))
+            ComponentRegistry.Register<SceneSpawnPoint>("engine.spawn_point");
+    }
 
     // Returns null when the asset is unavailable.
     public static GameObject? Spawn(string assetPath, Vec3 pos)
@@ -33,6 +48,7 @@ public static class Scene
             throw new InvalidOperationException("The scene is being cleared.");
         if (string.IsNullOrWhiteSpace(assetPath))
             return null;
+        EnsureBuiltinComponentsRegistered();
         var token = Native.OpenSceneInstance(assetPath);
         if (token == 0)
         {
@@ -173,6 +189,48 @@ public static class Scene
         return true;
     }
 
+    // Neutral hooks exported to the engine's ManagedSceneRuntime seam (Lua Petrol.scene.*).
+    internal static int EngineTryInteract(float ox, float oy, float oz,
+        float dx, float dy, float dz, float maxDistance)
+    {
+        try
+        {
+            return TryInteract(new Vec3(ox, oy, oz), new Vec3(dx, dy, dz), maxDistance) ? 1 : 0;
+        }
+        catch (Exception error)
+        {
+            Engine.Log(error.ToString());
+            return 0;
+        }
+    }
+
+    internal static ulong EngineInstantiateScene(string assetPath)
+    {
+        try
+        {
+            var instance = Instantiate(assetPath);
+            return instance is { IsAlive: true } ? instance.Token : 0;
+        }
+        catch (Exception error)
+        {
+            Engine.Log(error.ToString());
+            return 0;
+        }
+    }
+
+    internal static int EngineDestroySceneInstance(ulong token)
+    {
+        if (token == 0) return 0;
+        foreach (var instance in s_instances.ToArray())
+        {
+            if (instance.Token != token) continue;
+            try { instance.Destroy(); }
+            catch (Exception error) { Engine.Log(error.ToString()); }
+            return 1;
+        }
+        return 0;
+    }
+
     internal static void EngineResetSession()
     {
         DestroyAllInstances();
@@ -242,6 +300,41 @@ public sealed class GameObject
     public IReadOnlyList<SceneNodeInfo> GetNodes() => Native.GetNodes(Handle);
     public void SetNodeVisible(string nodeName, bool visible) => Native.SetNodeVisible(Handle, nodeName, visible);
 
+    public GameObject? Parent
+    {
+        get
+        {
+            var parentHandle = Native.GetParent(Handle);
+            if (parentHandle == 0) return null;
+            var parent = Scene.Wrap(parentHandle);
+            return parent.IsAlive ? parent : null;
+        }
+        set
+        {
+            var target = value is not null && value.IsAlive ? value.Handle : 0;
+            if (!Native.SetParent(Handle, target))
+                Engine.Log($"GameObject.Parent: rejected cycle or invalid parent for '{Name}'.");
+        }
+    }
+
+    public IReadOnlyList<GameObject> Children
+    {
+        get
+        {
+            var count = Native.GetChildCount(Handle);
+            if (count <= 0) return Array.Empty<GameObject>();
+            var result = new List<GameObject>(count);
+            for (var i = 0; i < count; ++i)
+            {
+                var childHandle = Native.GetChildHandle(Handle, i);
+                if (childHandle == 0) continue;
+                var child = Scene.Wrap(childHandle);
+                if (child.IsAlive) result.Add(child);
+            }
+            return result;
+        }
+    }
+
     public void Destroy()
     {
         if (_detached)
@@ -255,7 +348,9 @@ public sealed class GameObject
         if (Scene.IsClearing || !IsAlive)
             throw new InvalidOperationException("Components require a live object in an active scene.");
         var component = new T { GameObject = this };
+        component.BindMetadata(typeof(T).Name, ComponentRegistry.GetAccessorsFor(typeof(T)));
         _components.Add(component);
+        component.NotifyEnabled();
         Component.Invoke(component.OnStart);
         return component;
     }
@@ -274,6 +369,7 @@ public sealed class GameObject
         if (_detached || !IsAlive) return;
         foreach (var component in _components.ToArray())
         {
+            if (!component.Enabled) continue;
             if (component is not ITriggerListener listener) continue;
             if (component.GameObject is not null && !component.GameObject.IsAlive) continue;
             if (component.SceneInstance is { IsAlive: false }) continue;
@@ -310,6 +406,8 @@ public sealed class GameObject
                 break;
             if (component.SceneInstance is not null)
                 continue;
+            if (!component.Enabled)
+                continue;
             Component.Invoke(() => callback(component, dt));
         }
     }
@@ -320,7 +418,10 @@ public sealed class GameObject
         var components = _components.ToArray();
         _components.Clear();
         foreach (var component in components)
+        {
+            component.NotifyDisabled();
             Component.Invoke(component.OnDestroy);
+        }
     }
 }
 
@@ -339,6 +440,18 @@ public sealed class Transform
     {
         get => Native.GetRotation(_handle);
         set => Native.SetRotation(_handle, value);
+    }
+
+    public Vec3 LocalPosition
+    {
+        get => Native.GetLocalPosition(_handle);
+        set => Native.SetLocalPosition(_handle, value);
+    }
+
+    public Quat LocalRotation
+    {
+        get => Native.GetLocalRotation(_handle);
+        set => Native.SetLocalRotation(_handle, value);
     }
 
     public Vec3 Scale
@@ -383,10 +496,48 @@ public sealed class Animator
 
 public abstract class Component
 {
+    private bool _enabled = true;
+    private bool _enabledNotified;
+    private ComponentRegistry.PropertyAccessor[] _accessors = Array.Empty<ComponentRegistry.PropertyAccessor>();
+
     public GameObject GameObject { get; internal set; } = null!;
     public Transform Transform => GameObject.Transform;
     public SceneInstance? SceneInstance { get; internal set; }
+    public string TypeId { get; internal set; } = string.Empty;
 
+    public bool Enabled
+    {
+        get => _enabled;
+        set
+        {
+            if (_enabled == value) return;
+            _enabled = value;
+            if (!CanNotifyLifecycle) return;
+            if (value)
+                NotifyEnabled();
+            else
+                NotifyDisabled();
+        }
+    }
+
+    public IReadOnlyList<ComponentPropertyInfo> Properties
+    {
+        get
+        {
+            if (_accessors.Length == 0) return Array.Empty<ComponentPropertyInfo>();
+            var result = new ComponentPropertyInfo[_accessors.Length];
+            for (var i = 0; i < _accessors.Length; ++i)
+                result[i] = new ComponentPropertyInfo(this, _accessors[i]);
+            return result;
+        }
+    }
+
+    private bool CanNotifyLifecycle =>
+        GameObject is not null && GameObject.IsAlive &&
+        (SceneInstance is null || SceneInstance.IsActivated);
+
+    public virtual void OnEnabled() { }
+    public virtual void OnDisabled() { }
     public virtual void OnStart() { }
     public virtual void OnFixedUpdate(float fixedDt) { }
     public virtual void OnUpdate(float dt) { }
@@ -396,6 +547,26 @@ public abstract class Component
     public ScheduleHandle Schedule(float delaySeconds, Action callback) =>
         SceneInstance?.Schedule(delaySeconds, callback) ?? throw new InvalidOperationException(
             "Component Schedule requires a live SceneInstance.");
+
+    internal void BindMetadata(string typeId, ComponentRegistry.PropertyAccessor[] accessors)
+    {
+        TypeId = typeId;
+        _accessors = accessors;
+    }
+
+    internal void NotifyEnabled()
+    {
+        if (!_enabled || _enabledNotified) return;
+        _enabledNotified = true;
+        Invoke(OnEnabled);
+    }
+
+    internal void NotifyDisabled()
+    {
+        if (!_enabledNotified) return;
+        _enabledNotified = false;
+        Invoke(OnDisabled);
+    }
 
     internal static void Invoke(Action callback)
     {

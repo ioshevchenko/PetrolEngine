@@ -1,3 +1,5 @@
+using System.Reflection;
+
 namespace Petrol;
 
 internal enum ScenePropertyKind : byte
@@ -105,16 +107,131 @@ public sealed class ComponentRegistration : IDisposable
 // instantiation is used; registration entries are removed on Unmount().
 public static class ComponentRegistry
 {
+    internal sealed class PropertyAccessor
+    {
+        public string Name = string.Empty;
+        public string PropertyName = string.Empty;
+        public ComponentPropertyKind Kind;
+        public System.Type ValueType = typeof(object);
+        public System.Reflection.MethodInfo? Getter;
+        public System.Reflection.MethodInfo? Setter;
+
+        public bool CanWrite => Setter is not null;
+
+        public object? Get(Component component) => Getter?.Invoke(component, null);
+
+        public void Set(Component component, object? value)
+        {
+            if (Setter is null) return;
+            Setter.Invoke(component, new[] { value });
+        }
+
+        public bool TryConvert(object? value, out object? converted)
+        {
+            converted = null;
+            if (!CanWrite) return false;
+            switch (Kind)
+            {
+            case ComponentPropertyKind.Bool:
+                if (value is bool b) { converted = b; return true; }
+                if (value is long bl) { converted = bl != 0; return true; }
+                if (value is int bi) { converted = bi != 0; return true; }
+                return false;
+            case ComponentPropertyKind.Int:
+                if (value is int i) { converted = i; return true; }
+                if (value is long il && il >= int.MinValue && il <= int.MaxValue)
+                { converted = (int)il; return true; }
+                if (value is float fi && float.IsFinite(fi))
+                { converted = (int)MathF.Round(fi); return true; }
+                return false;
+            case ComponentPropertyKind.Long:
+                if (value is long l) { converted = l; return true; }
+                if (value is int li) { converted = (long)li; return true; }
+                if (value is float fl && float.IsFinite(fl))
+                { converted = (long)MathF.Round(fl); return true; }
+                return false;
+            case ComponentPropertyKind.Float:
+                if (value is float f) { converted = f; return true; }
+                if (value is long lf) { converted = (float)lf; return true; }
+                if (value is int fi2) { converted = (float)fi2; return true; }
+                return false;
+            case ComponentPropertyKind.String:
+                if (value is string s) { converted = s; return true; }
+                return false;
+            case ComponentPropertyKind.Vec3:
+                if (value is Vec3 v) { converted = v; return true; }
+                return false;
+            case ComponentPropertyKind.Entity:
+                if (value is null || value is GameObject)
+                { converted = value; return true; }
+                return false;
+            default:
+                return false;
+            }
+        }
+    }
+
     private sealed class Entry
     {
         public string TypeId = string.Empty;
         public long Token;
         public Func<Component> Create = null!;
         public Action<Component, ComponentPropertyReader>? Configure;
+        public PropertyAccessor[] Properties = Array.Empty<PropertyAccessor>();
     }
 
     private static readonly Dictionary<string, Entry> s_entries = new();
+    private static readonly Dictionary<System.Type, PropertyAccessor[]> s_typeProperties = new();
     private static long s_nextToken;
+
+    internal static PropertyAccessor[] GetAccessorsFor(System.Type type)
+    {
+        lock (s_typeProperties)
+        {
+            if (s_typeProperties.TryGetValue(type, out var cached))
+                return cached;
+            var list = new List<PropertyAccessor>();
+            foreach (var property in type.GetProperties(
+                         System.Reflection.BindingFlags.Instance |
+                         System.Reflection.BindingFlags.Public |
+                         System.Reflection.BindingFlags.NonPublic))
+            {
+                var attribute = property.GetCustomAttribute<PropertyAttribute>();
+                if (attribute is null) continue;
+                if (property.GetMethod is null || !property.GetMethod.IsPublic) continue;
+                var kind = MapPropertyKind(property.PropertyType);
+                if (kind is null) continue;
+                var name = string.IsNullOrWhiteSpace(attribute.Name)
+                    ? property.Name
+                    : attribute.Name!.Trim();
+                var setter = property.SetMethod is { IsPublic: true } ? property.SetMethod : null;
+                list.Add(new PropertyAccessor
+                {
+                    Name = name,
+                    PropertyName = property.Name,
+                    Kind = kind.Value,
+                    ValueType = property.PropertyType,
+                    Getter = property.GetMethod,
+                    Setter = setter,
+                });
+            }
+            var accessors = list.ToArray();
+            s_typeProperties[type] = accessors;
+            return accessors;
+        }
+    }
+
+    private static ComponentPropertyKind? MapPropertyKind(System.Type type)
+    {
+        if (type == typeof(bool)) return ComponentPropertyKind.Bool;
+        if (type == typeof(int)) return ComponentPropertyKind.Int;
+        if (type == typeof(long)) return ComponentPropertyKind.Long;
+        if (type == typeof(float)) return ComponentPropertyKind.Float;
+        if (type == typeof(string)) return ComponentPropertyKind.String;
+        if (type == typeof(Vec3)) return ComponentPropertyKind.Vec3;
+        if (type == typeof(GameObject)) return ComponentPropertyKind.Entity;
+        return null;
+    }
 
     public static ComponentRegistration Register<T>(string typeId,
         Action<T, ComponentPropertyReader>? configure = null) where T : Component, new()
@@ -129,6 +246,7 @@ public static class ComponentRegistry
             Configure = configure is null
                 ? null
                 : (component, reader) => configure((T)component, reader),
+            Properties = GetAccessorsFor(typeof(T)),
         };
         lock (s_entries) s_entries[typeId] = entry;
         return new ComponentRegistration(typeId, token);
@@ -167,17 +285,26 @@ public static class ComponentRegistry
     internal static bool TryCreate(string typeId, out Func<Component>? create,
         out Action<Component, ComponentPropertyReader>? configure)
     {
+        return TryCreate(typeId, out create, out configure, out _);
+    }
+
+    internal static bool TryCreate(string typeId, out Func<Component>? create,
+        out Action<Component, ComponentPropertyReader>? configure,
+        out PropertyAccessor[] properties)
+    {
         lock (s_entries)
         {
             if (s_entries.TryGetValue(typeId, out var entry))
             {
                 create = entry.Create;
                 configure = entry.Configure;
+                properties = entry.Properties;
                 return true;
             }
         }
         create = null;
         configure = null;
+        properties = Array.Empty<PropertyAccessor>();
         return false;
     }
 
@@ -247,6 +374,7 @@ public sealed class SceneInstance
 
     public bool IsAlive => _alive;
     public bool IsActivated => _activated;
+    public ulong Token => _token;
     public IReadOnlyList<GameObject> Objects => _objects;
 
     public GameObject? FindByLocalId(uint localId) =>
@@ -289,6 +417,17 @@ public sealed class SceneInstance
             records.Add((i, gameObject));
         }
 
+        // Resolve parentLocalId relationships before applying instantiate placement so moving
+        // a root transform propagates to its children.
+        foreach (var (index, gameObject) in records)
+        {
+            var parentLocalId = Native.GetSceneInstanceObjectParentLocalId(_token, index);
+            if (parentLocalId == 0) continue;
+            if (!_byLocalId.TryGetValue(parentLocalId, out var parent) || ReferenceEquals(parent, gameObject))
+                continue;
+            gameObject.Parent = parent;
+        }
+
         ApplyInstantiateOptions(rootObjects);
 
         // Phase 3/4: create every component for every entity and apply its typed properties.
@@ -301,7 +440,8 @@ public sealed class SceneInstance
             {
                 var typeId = Native.GetSceneInstanceComponentType(_token, index, c);
                 if (string.IsNullOrEmpty(typeId)) continue;
-                if (!ComponentRegistry.TryCreate(typeId, out var create, out var configure))
+                if (!ComponentRegistry.TryCreate(typeId, out var create, out var configure,
+                        out var accessors))
                 {
                     Engine.Log($"SceneInstance: no component factory registered for '{typeId}'.");
                     continue;
@@ -309,13 +449,17 @@ public sealed class SceneInstance
                 var component = create!();
                 component.GameObject = gameObject;
                 component.SceneInstance = this;
+                component.BindMetadata(typeId, accessors);
                 gameObject.AttachSceneComponent(component);
                 _components.Add((gameObject, component));
+                var properties = ReadProperties(index, c);
+                ApplyPropertyOverrides(typeId, properties);
+                var reader = new ComponentPropertyReader(this, properties);
+                ApplyPropertyAttributes(component, properties, reader);
                 if (configure is not null)
                 {
-                    var properties = ReadProperties(index, c);
-                    ApplyPropertyOverrides(typeId, properties);
-                    configure(component, new ComponentPropertyReader(this, properties));
+                    try { configure(component, reader); }
+                    catch (Exception error) { Engine.Log(error.ToString()); }
                 }
             }
         }
@@ -324,12 +468,79 @@ public sealed class SceneInstance
             Activate();
     }
 
+    private void ApplyPropertyAttributes(Component component,
+        Dictionary<string, ScenePropertyValueData> properties, ComponentPropertyReader reader)
+    {
+        var accessors = ComponentRegistry.GetAccessorsFor(component.GetType());
+        foreach (var accessor in accessors)
+        {
+            ScenePropertyValueData value;
+            if (!properties.TryGetValue(accessor.Name, out value) &&
+                !properties.TryGetValue(accessor.PropertyName, out value))
+                continue;
+            try
+            {
+                object? converted;
+                switch (accessor.Kind)
+                {
+                case ComponentPropertyKind.Bool:
+                    if (value.Kind == ScenePropertyKind.Bool) converted = value.BoolValue;
+                    else if (value.Kind == ScenePropertyKind.Int64) converted = value.Int64Value != 0;
+                    else continue;
+                    break;
+                case ComponentPropertyKind.Int:
+                    if (value.Kind == ScenePropertyKind.Int64) converted = checked((int)value.Int64Value);
+                    else if (value.Kind == ScenePropertyKind.Float) converted = (int)MathF.Round(value.FloatValue);
+                    else continue;
+                    break;
+                case ComponentPropertyKind.Long:
+                    if (value.Kind == ScenePropertyKind.Int64) converted = value.Int64Value;
+                    else if (value.Kind == ScenePropertyKind.Float) converted = (long)MathF.Round(value.FloatValue);
+                    else continue;
+                    break;
+                case ComponentPropertyKind.Float:
+                    if (value.Kind == ScenePropertyKind.Float) converted = value.FloatValue;
+                    else if (value.Kind == ScenePropertyKind.Int64) converted = (float)value.Int64Value;
+                    else continue;
+                    break;
+                case ComponentPropertyKind.String:
+                    if (value.Kind == ScenePropertyKind.String) converted = value.StringValue;
+                    else continue;
+                    break;
+                case ComponentPropertyKind.Vec3:
+                    if (value.Kind == ScenePropertyKind.Vec3) converted = value.Vec3Value;
+                    else continue;
+                    break;
+                case ComponentPropertyKind.Entity:
+                    if (value.Kind == ScenePropertyKind.EntityRef)
+                        converted = value.LocalId == 0 ? null : _byLocalId.GetValueOrDefault(value.LocalId);
+                    else continue;
+                    break;
+                default:
+                    continue;
+                }
+                if (accessor.CanWrite && accessor.TryConvert(converted, out var finalValue))
+                    accessor.Set(component, finalValue);
+            }
+            catch (Exception error)
+            {
+                Engine.Log($"SceneInstance: failed to apply [Property] '{accessor.Name}' on '{component.TypeId}': {error}");
+            }
+        }
+    }
+
     // Runs OnStart for every component once all objects and components exist. With
     // StartEnabled=false callers may configure components first and then call Activate().
     public void Activate()
     {
         if (!_alive || _activated) return;
         _activated = true;
+        foreach (var (_, component) in _components.ToArray())
+        {
+            if (!_alive) break;
+            if (component.Enabled)
+                component.NotifyEnabled();
+        }
         foreach (var (_, component) in _components.ToArray())
         {
             if (!_alive) break;
@@ -361,6 +572,8 @@ public sealed class SceneInstance
             gameObject.Transform.Position = worldPos;
             gameObject.Transform.Rotation = QuatMath.Normalize(worldRot);
             gameObject.Transform.Scale = combinedScale;
+            if (parent is not null && parent.IsAlive)
+                gameObject.Parent = parent;
         }
     }
 
@@ -452,7 +665,8 @@ public sealed class SceneInstance
     private Dictionary<string, ScenePropertyValueData> ReadProperties(int objectIndex, int componentIndex)
     {
         var count = Native.GetSceneInstanceComponentPropertyCount(_token, objectIndex, componentIndex);
-        var result = new Dictionary<string, ScenePropertyValueData>(Math.Max(0, count));
+        var result = new Dictionary<string, ScenePropertyValueData>(Math.Max(0, count),
+            StringComparer.OrdinalIgnoreCase);
         for (var p = 0; p < count; ++p)
         {
             var name = Native.GetSceneInstancePropertyName(_token, objectIndex, componentIndex, p);
@@ -511,6 +725,7 @@ public sealed class SceneInstance
         // 3) Invoke OnDestroy on every component owner by this instance.
         foreach (var (gameObject, component) in _components.ToArray())
         {
+            component.NotifyDisabled();
             Component.Invoke(component.OnDestroy);
             gameObject.RemoveComponent(component);
         }
@@ -540,6 +755,7 @@ public sealed class SceneInstance
         foreach (var (_, component) in _components.ToArray())
         {
             if (!_alive) break;
+            if (!component.Enabled) continue;
             Component.Invoke(() => component.OnFixedUpdate(dt));
         }
     }
@@ -565,6 +781,7 @@ public sealed class SceneInstance
         foreach (var (_, component) in _components.ToArray())
         {
             if (!_alive) break;
+            if (!component.Enabled) continue;
             Component.Invoke(() => component.OnUpdate(dt));
         }
     }
@@ -575,6 +792,7 @@ public sealed class SceneInstance
         foreach (var (_, component) in _components.ToArray())
         {
             if (!_alive) break;
+            if (!component.Enabled) continue;
             Component.Invoke(() => component.OnLateUpdate(dt));
         }
     }

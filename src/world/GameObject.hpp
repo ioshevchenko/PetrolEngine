@@ -218,6 +218,17 @@ private:
     // attachments by walking children(). Non-owning: UnitManager owns every object.
     GameObject* m_linkedParent = nullptr;
     std::vector<GameObject*> m_linkedChildren;
+    // Neutral scene-hierarchy parent (GameObject.Parent / Transform.LocalPosition).
+    // Separate from the script link/to-bone relationship above: a hierarchy child keeps
+    // its transform relative to the parent and follows parent SetPosition/SetRotation/
+    // MoveKinematic (including kinematic physics body updates). Non-owning.
+    GameObject* m_hierarchyParent = nullptr;
+    std::vector<GameObject*> m_hierarchyChildren;
+    core::math::Vector3 m_hierarchyLocalPosition;
+    core::math::Quaternion m_hierarchyLocalRotation = core::math::Quaternion::identity();
+    void propagateHierarchy(float dt);
+    void syncKinematicBodiesFromTransform(float dt);
+    void detachHierarchyForTeardown();
     // Link state: target parent object/bone, whether the link transform is active (cases 2/3),
     // and the top-level model root list (owned SceneNode roots attached to this GameObject).
     SceneNode* m_linkTarget = nullptr;
@@ -676,6 +687,32 @@ public:
     void prepareForLogicalDeletion();
     const std::vector<GameObject*>& linkedChildren() const { return m_linkedChildren; }
     GameObject* linkedParent() const { return m_linkedParent; }
+
+    // Neutral scene-hierarchy parent/children with cycle protection. Setting a parent
+    // preserves this object's current world transform and updates its local offset.
+    bool setHierarchyParent(GameObject* parent);
+    [[nodiscard]] GameObject* hierarchyParent() const { return m_hierarchyParent; }
+    [[nodiscard]] const std::vector<GameObject*>& hierarchyChildren() const {
+        return m_hierarchyChildren;
+    }
+    [[nodiscard]] core::math::Vector3 hierarchyLocalPosition() const {
+        return m_hierarchyParent ? m_hierarchyLocalPosition : getPosition();
+    }
+    [[nodiscard]] core::math::Quaternion hierarchyLocalRotation() const {
+        return m_hierarchyParent ? m_hierarchyLocalRotation : getRotation();
+    }
+    void setHierarchyLocalPosition(const core::math::Vector3& localPos);
+    void setHierarchyLocalRotation(const core::math::Quaternion& localRot);
+    // World-space transform setters that keep the hierarchy local offset coherent and
+    // immediately propagate to children and kinematic physics bodies.
+    void setWorldPosition(const core::math::Vector3& pos, float dt = 0.f);
+    void setWorldRotation(const core::math::Quaternion& rot, float dt = 0.f);
+    void moveKinematicTransform(const core::math::Vector3& pos,
+                                const core::math::Quaternion& rot, float dt);
+    // Shadow SceneNode setters so existing GameObject* callers use the world-space
+    // hierarchy-aware path. Explicit SceneNode::setPosition/setRotation remain local.
+    void setPosition(const core::math::Vector3& pos) { setWorldPosition(pos); }
+    void setRotation(const core::math::Quaternion& rot) { setWorldRotation(rot); }
 
     void addModelRoot(SceneNode* root) { if (root) m_modelRoots.push_back(root); }
     const std::vector<SceneNode*>& modelRoots() const { return m_modelRoots; }

@@ -215,6 +215,34 @@ namespace csharp {
                     entered ? int32_t{1} : int32_t{0});
             });
         };
+        hooks.tryInteract = [](void* ctx, float ox, float oy, float oz,
+                               float dx, float dy, float dz, float maxDistance) {
+            bool result = false;
+            invokeSceneHook(ctx, [&](Coral::Type& scene) {
+                result = scene.InvokeStaticMethod<int32_t, float&, float&, float&,
+                    float&, float&, float&, float&>(
+                    "EngineTryInteract", ox, oy, oz, dx, dy, dz, maxDistance) != 0;
+            });
+            return result;
+        };
+        hooks.instantiateScene = [](void* ctx, const char* uri, int32_t uriLength) {
+            uint64_t token = 0;
+            invokeSceneHook(ctx, [&](Coral::Type& scene) {
+                if (!uri || uriLength <= 0) return;
+                Coral::ScopedString value = Coral::String::New(std::string(uri, uriLength));
+                token = scene.InvokeStaticMethod<uint64_t, Coral::String>(
+                    "EngineInstantiateScene", static_cast<Coral::String>(value));
+            });
+            return token;
+        };
+        hooks.destroySceneInstance = [](void* ctx, uint64_t token) {
+            bool result = false;
+            invokeSceneHook(ctx, [&](Coral::Type& scene) {
+                result = scene.InvokeStaticMethod<int32_t, uint64_t&>(
+                    "EngineDestroySceneInstance", token) != 0;
+            });
+            return result;
+        };
         core::managedSceneRuntime().install(hooks);
         sharedRuntime = shared;
         return shared;

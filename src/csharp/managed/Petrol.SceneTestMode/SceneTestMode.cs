@@ -75,6 +75,35 @@ public sealed class InteractableProbeComponent : Component, IInteractable
     }
 }
 
+public sealed class FeatureComponent : Component
+{
+    [Property] public string Label { get; set; } = string.Empty;
+    [Property("customName")] public int Count { get; set; }
+    [Property] public long Big { get; set; }
+    [Property] public float Speed { get; set; }
+    [Property] public bool Active { get; set; }
+    [Property] public Vec3 Offset { get; set; }
+    [Property] public GameObject? Target { get; set; }
+    public string ConfiguredLabel { get; private set; } = string.Empty;
+    public int EnabledEvents { get; private set; }
+    public int DisabledEvents { get; private set; }
+    public int StartEvents { get; private set; }
+    public int UpdateTicks { get; private set; }
+    public int FixedTicks { get; private set; }
+
+    public override void OnEnabled() => EnabledEvents++;
+    public override void OnDisabled() => DisabledEvents++;
+
+    public override void OnStart()
+    {
+        StartEvents++;
+        ConfiguredLabel = Label + "|manual";
+    }
+
+    public override void OnUpdate(float dt) => UpdateTicks++;
+    public override void OnFixedUpdate(float dt) => FixedTicks++;
+}
+
 public sealed class PrefabProbeComponent : Component
 {
     public string Label { get; set; } = string.Empty;
@@ -118,6 +147,12 @@ public sealed class SceneTestMode : GameMode
     private int _physicsWait;
     private int _destroyEnters;
     private int _destroyExits;
+    private int _featureWait;
+    private int _featureTicksAtDisable;
+    private SceneInstance? _feature;
+    private FeatureComponent? _featureComponent;
+    private GameObject? _featureParent;
+    private GameObject? _featureChild;
     private TimeSince _stageSince;
     private TimeUntil _stageUntil;
 
@@ -143,6 +178,12 @@ public sealed class SceneTestMode : GameMode
         {
             component.Label = reader.GetString("label");
             component.Value = reader.GetInt("value");
+        });
+        ComponentRegistry.Register<FeatureComponent>("test.feature", (component, reader) =>
+        {
+            // Manual configure runs after [Property] auto-fill and may override/supplement it.
+            if (reader.Has("label"))
+                component.Label = reader.GetString("label") + "|configured";
         });
         Engine.Log("scene test mode start");
     }
@@ -248,6 +289,27 @@ public sealed class SceneTestMode : GameMode
                 "trigger exit fired after SceneInstance.Destroy");
             Engine.Log("scene physics pass");
             _physics = null;
+            BeginFeatureSuite();
+            return;
+        case 20:
+            if (++_featureWait < 8) return;
+            Check(_featureComponent!.UpdateTicks == 0 && _featureComponent.FixedTicks == 0,
+                $"disabled component kept ticking (update={_featureComponent.UpdateTicks}, fixed={_featureComponent.FixedTicks})");
+            Check(_featureComponent.DisabledEvents == 1,
+                $"OnDisabled count {_featureComponent.DisabledEvents}");
+            _featureComponent.Enabled = true;
+            Check(_featureComponent.EnabledEvents == 2,
+                $"OnEnabled count after re-enable {_featureComponent.EnabledEvents}");
+            _featureWait = 0;
+            _phase = 21;
+            return;
+        case 21:
+            if (++_featureWait < 8) return;
+            Check(_featureComponent!.UpdateTicks > 0, "enabled component did not receive OnUpdate");
+            Check(_featureComponent.FixedTicks > 0, "enabled component did not receive OnFixedUpdate");
+            Engine.Log("scene feature pass");
+            _feature?.Destroy();
+            _feature = null;
             FinishSuite();
             return;
         default:
@@ -421,6 +483,101 @@ public sealed class SceneTestMode : GameMode
         _triggerMover.MoveKinematic(new Vec3(0f, -200f, 50f), Quat.Identity, 0.1f);
         _phase = 10;
         _physicsWait = 0;
+    }
+
+    private void BeginFeatureSuite()
+    {
+        _feature = Scene.Instantiate("mount://scene-fixture/built/feature_test");
+        Check(_feature is not null, "feature Instantiate returned null");
+        if (_feature is null) { FinishSuite(); return; }
+        _featureParent = _feature.FindByLocalId(1);
+        _featureChild = _feature.FindByLocalId(2);
+        _featureComponent = _featureChild?.GetComponent<FeatureComponent>();
+        Check(_featureParent is not null && _featureChild is not null && _featureComponent is not null,
+            "feature entities/components missing");
+        if (_featureParent is null || _featureChild is null || _featureComponent is null)
+        {
+            _feature.Destroy();
+            FinishSuite();
+            return;
+        }
+
+        // [Property] auto-fill (including PropertyAttribute.Name and entity references).
+        var component = _featureComponent;
+        Check(component.Label == "from_scene|configured", $"feature label '{component.Label}'");
+        Check(component.ConfiguredLabel == "from_scene|configured|manual",
+            $"manual configure order '{component.ConfiguredLabel}'");
+        Check(component.Count == 5, $"attribute-name property count {component.Count}");
+        Check(component.Big == 12345678901L, $"long property {component.Big}");
+        Check(MathF.Abs(component.Speed - 2.5f) < 1e-6f, $"float property {component.Speed}");
+        Check(component.Active, "bool property not applied");
+        Check(component.Offset == new Vec3(1f, 2f, 3f), $"Vec3 property {component.Offset}");
+        Check(component.Target == _featureParent, "GameObject? property entity ref mismatch");
+
+        // Overrides (case-insensitive) take priority over scene property values.
+        var overridden = Scene.Instantiate("mount://scene-fixture/built/feature_test",
+            new InstantiateOptions
+            {
+                Overrides = new Dictionary<string, object>
+                {
+                    ["LABEL"] = "override_label",
+                },
+            });
+        Check(overridden is not null, "override Instantiate returned null");
+        if (overridden is not null)
+        {
+            var overriddenComponent = overridden.FindByLocalId(2)?.GetComponent<FeatureComponent>();
+            Check(overriddenComponent is not null &&
+                  overriddenComponent.Label == "override_label|configured" &&
+                  overriddenComponent.ConfiguredLabel == "override_label|configured|manual",
+                "Overrides did not take priority before manual configure");
+            overridden.Destroy();
+        }
+
+        // Enabled lifecycle: OnEnabled before OnStart at Activate, toggles fire callbacks.
+        Check(component.EnabledEvents == 1, $"OnEnabled at activate {component.EnabledEvents}");
+        Check(component.StartEvents == 1, $"OnStart at activate {component.StartEvents}");
+        Check(component.DisabledEvents == 0, "OnDisabled fired unexpectedly");
+        component.Enabled = false;
+        _featureTicksAtDisable = component.UpdateTicks + component.FixedTicks;
+
+        // Hierarchy parent/children and local transforms.
+        Check(_featureChild.Parent == _featureParent, "parent localId was not bound to GameObject.Parent");
+        Check(_featureParent.Children.Contains(_featureChild), "parent Children missing child");
+        Check(Near(_featureChild.Transform.Position, new Vec3(12f, 0f, 0f)),
+            $"child world position {_featureChild.Transform.Position}");
+        Check(Near(_featureChild.Transform.LocalPosition, new Vec3(2f, 0f, 0f)),
+            $"child local position {_featureChild.Transform.LocalPosition}");
+        Check(Near(_featureParent.Transform.LocalPosition, new Vec3(10f, 0f, 0f)),
+            $"root local position {_featureParent.Transform.LocalPosition}");
+        Check(NearRot(_featureChild.Transform.LocalRotation, Quat.Identity),
+            "child local rotation changed");
+
+        // Cycle protection.
+        _featureParent.Parent = _featureChild;
+        Check(_featureParent.Parent is null, "parent cycle was allowed");
+
+        // Parent MoveKinematic propagates to world transform and child kinematic body.
+        var rotation = new Quat(0f, 0f, MathF.Sin(MathF.PI / 4f), MathF.Cos(MathF.PI / 4f));
+        _featureParent.MoveKinematic(new Vec3(20f, 0f, 0f), rotation, 0.1f);
+        Check(Near(_featureChild.Transform.Position, new Vec3(20f, 2f, 0f)),
+            $"child did not follow parent MoveKinematic: {_featureChild.Transform.Position}");
+        Check(Near(_featureChild.Transform.LocalPosition, new Vec3(2f, 0f, 0f)),
+            $"child local position drifted after parent move: {_featureChild.Transform.LocalPosition}");
+        Check(NearRot(_featureChild.Transform.Rotation, rotation),
+            $"child rotation did not follow parent: {_featureChild.Transform.Rotation}");
+        var childHit = Physics.Raycast(new Vec3(20f, 2f, -100f), new Vec3(0f, 0f, 1f), 300f);
+        Check(childHit is not null && childHit.Value.GameObject == _featureChild,
+            "child kinematic body did not follow parent MoveKinematic");
+
+        _phase = 20;
+        _featureWait = 0;
+    }
+
+    private static bool NearRot(Quat a, Quat b, float eps = 0.01f)
+    {
+        var dot = MathF.Abs(a.X * b.X + a.Y * b.Y + a.Z * b.Z + a.W * b.W);
+        return MathF.Abs(1f - dot) <= eps;
     }
 
     private void FinishSuite()

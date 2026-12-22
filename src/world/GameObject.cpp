@@ -443,6 +443,7 @@ OOBB GameObject::oobb() const {
 void GameObject::prepareForLogicalDeletion() {
     // Teardown: unlink this unit from its parent and detach surviving linked children preserving
     // their world transforms; children are not destroyed.
+    detachHierarchyForTeardown();
     detachFromParentBookkeepingOnly();
     const std::vector<GameObject*> children = m_linkedChildren;
     for (GameObject* child : children)
@@ -584,6 +585,159 @@ void GameObject::removeConstraint(uint64_t nameHash) {
     m_constraints.erase(it);
 }
 
+void GameObject::detachHierarchyForTeardown() {
+    if (m_hierarchyParent) {
+        auto& siblings = m_hierarchyParent->m_hierarchyChildren;
+        siblings.erase(std::remove(siblings.begin(), siblings.end(), this), siblings.end());
+        m_hierarchyParent = nullptr;
+    }
+    for (GameObject* child : m_hierarchyChildren) {
+        if (!child || child->m_hierarchyParent != this) continue;
+        // Keep the child's current world pose; it simply stops following this object.
+        child->m_hierarchyLocalPosition = child->getPosition();
+        child->m_hierarchyLocalRotation = child->getRotation();
+        child->m_hierarchyParent = nullptr;
+    }
+    m_hierarchyChildren.clear();
+}
+
+bool GameObject::setHierarchyParent(GameObject* parent) {
+    if (parent == this) return false;
+    if (parent && parent->isDead()) return false;
+    if (parent == m_hierarchyParent) return true;
+    // Reject cycles: the requested parent cannot be a descendant of this object.
+    for (GameObject* cursor = parent; cursor; cursor = cursor->m_hierarchyParent) {
+        if (cursor == this) return false;
+    }
+    const core::math::Vector3 worldPos = getPosition();
+    const core::math::Quaternion worldRot = getRotation();
+    if (m_hierarchyParent) {
+        auto& siblings = m_hierarchyParent->m_hierarchyChildren;
+        siblings.erase(std::remove(siblings.begin(), siblings.end(), this), siblings.end());
+    }
+    m_hierarchyParent = parent;
+    if (parent) {
+        parent->m_hierarchyChildren.push_back(this);
+        const core::math::Vector3 parentPos = parent->getPosition();
+        const core::math::Quaternion parentRot = parent->getRotation();
+        const core::math::Quaternion invParentRot = parentRot.inverse();
+        m_hierarchyLocalPosition = invParentRot.rotate(worldPos - parentPos);
+        m_hierarchyLocalRotation = (invParentRot * worldRot).normalized();
+    } else {
+        m_hierarchyLocalPosition = worldPos;
+        m_hierarchyLocalRotation = worldRot;
+    }
+    return true;
+}
+
+void GameObject::syncKinematicBodiesFromTransform(float dt) {
+    auto& phys = physics::PhysicsWorld::instance();
+    if (!phys.ready()) return;
+    for (auto& body : m_physicsBodies) {
+        if (body.bodyId == physics::INVALID_BODY) continue;
+        if (phys.getBodyMotionType(body.bodyId) != physics::MotionType::Kinematic) continue;
+        core::math::Vector3 targetPos;
+        core::math::Quaternion targetRot;
+        bodyTargetTransform(body, targetPos, targetRot);
+        if (std::isfinite(dt) && dt > 0.f) {
+            phys.moveKinematic(body.bodyId, targetPos, targetRot, dt);
+            phys.setBodyTransform(body.bodyId, targetPos, targetRot);
+            phys.setBodyLinearVelocity(body.bodyId, {0.f, 0.f, 0.f});
+            phys.setBodyAngularVelocity(body.bodyId, {0.f, 0.f, 0.f});
+        } else {
+            phys.setBodyTransform(body.bodyId, targetPos, targetRot);
+        }
+    }
+}
+
+void GameObject::propagateHierarchy(float dt) {
+    if (m_hierarchyChildren.empty()) return;
+    // Copy in case a callback/body sync mutates the hierarchy.
+    const std::vector<GameObject*> children = m_hierarchyChildren;
+    const core::math::Vector3 parentPos = getPosition();
+    const core::math::Quaternion parentRot = getRotation();
+    for (GameObject* child : children) {
+        if (!child || child->isDead() || child->m_hierarchyParent != this) continue;
+        const core::math::Vector3 worldPos =
+            parentPos + parentRot.rotate(child->m_hierarchyLocalPosition);
+        const core::math::Quaternion worldRot =
+            (parentRot * child->m_hierarchyLocalRotation).normalized();
+        child->SceneNode::setPosition(worldPos);
+        child->SceneNode::setRotation(worldRot);
+        child->syncKinematicBodiesFromTransform(dt);
+        child->propagateHierarchy(dt);
+    }
+}
+
+void GameObject::setWorldPosition(const core::math::Vector3& pos, float dt) {
+    if (m_hierarchyParent && !m_hierarchyParent->isDead()) {
+        const core::math::Vector3 parentPos = m_hierarchyParent->getPosition();
+        const core::math::Quaternion parentRot = m_hierarchyParent->getRotation();
+        m_hierarchyLocalPosition = parentRot.inverse().rotate(pos - parentPos);
+    } else {
+        m_hierarchyLocalPosition = pos;
+    }
+    SceneNode::setPosition(pos);
+    syncKinematicBodiesFromTransform(dt);
+    propagateHierarchy(dt);
+}
+
+void GameObject::setWorldRotation(const core::math::Quaternion& rot, float dt) {
+    if (m_hierarchyParent && !m_hierarchyParent->isDead()) {
+        const core::math::Quaternion parentRot = m_hierarchyParent->getRotation();
+        m_hierarchyLocalRotation = (parentRot.inverse() * rot).normalized();
+    } else {
+        m_hierarchyLocalRotation = rot;
+    }
+    SceneNode::setRotation(rot);
+    syncKinematicBodiesFromTransform(dt);
+    propagateHierarchy(dt);
+}
+
+void GameObject::setHierarchyLocalPosition(const core::math::Vector3& localPos) {
+    if (!m_hierarchyParent || m_hierarchyParent->isDead()) {
+        setWorldPosition(localPos);
+        return;
+    }
+    m_hierarchyLocalPosition = localPos;
+    const core::math::Vector3 parentPos = m_hierarchyParent->getPosition();
+    const core::math::Quaternion parentRot = m_hierarchyParent->getRotation();
+    const core::math::Vector3 worldPos = parentPos + parentRot.rotate(localPos);
+    SceneNode::setPosition(worldPos);
+    syncKinematicBodiesFromTransform(0.f);
+    propagateHierarchy(0.f);
+}
+
+void GameObject::setHierarchyLocalRotation(const core::math::Quaternion& localRot) {
+    if (!m_hierarchyParent || m_hierarchyParent->isDead()) {
+        setWorldRotation(localRot);
+        return;
+    }
+    m_hierarchyLocalRotation = localRot.normalized();
+    const core::math::Quaternion parentRot = m_hierarchyParent->getRotation();
+    const core::math::Quaternion worldRot = (parentRot * m_hierarchyLocalRotation).normalized();
+    SceneNode::setRotation(worldRot);
+    syncKinematicBodiesFromTransform(0.f);
+    propagateHierarchy(0.f);
+}
+
+void GameObject::moveKinematicTransform(const core::math::Vector3& pos,
+                                        const core::math::Quaternion& rot, float dt) {
+    if (m_hierarchyParent && !m_hierarchyParent->isDead()) {
+        const core::math::Vector3 parentPos = m_hierarchyParent->getPosition();
+        const core::math::Quaternion parentRot = m_hierarchyParent->getRotation();
+        m_hierarchyLocalPosition = parentRot.inverse().rotate(pos - parentPos);
+        m_hierarchyLocalRotation = (parentRot.inverse() * rot).normalized();
+    } else {
+        m_hierarchyLocalPosition = pos;
+        m_hierarchyLocalRotation = rot;
+    }
+    SceneNode::setPosition(pos);
+    SceneNode::setRotation(rot);
+    syncKinematicBodiesFromTransform(dt);
+    propagateHierarchy(dt);
+}
+
 GameObject::~GameObject() {
     world::gameObjectLifecycle().notify(this, world::GameObjectLifecycleEvent::Destruction);
     world::objectMembership().notifyUnitDestroyed(this);
@@ -592,6 +746,7 @@ GameObject::~GameObject() {
     unregisterBodies(this);  // a later raycast must not resolve our body ids to freed memory
     // The destructor path only drops parent bookkeeping (no transform preservation for the dying
     // unit); surviving linked children are fully world-preservingly unlinked.
+    detachHierarchyForTeardown();
     detachFromParentBookkeepingOnly();
     const std::vector<GameObject*> children = m_linkedChildren;
     for (GameObject* c : children)
