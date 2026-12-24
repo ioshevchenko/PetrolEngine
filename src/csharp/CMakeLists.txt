@@ -5,6 +5,7 @@ set_property(CACHE PETROL_CSHARP_TARGET_FRAMEWORK PROPERTY STRINGS net8.0 net9.0
 if(NOT PETROL_CSHARP_TARGET_FRAMEWORK MATCHES "^net(8|9|10|11)\\.0$")
     message(FATAL_ERROR "PETROL_CSHARP_TARGET_FRAMEWORK must be net8.0, net9.0, net10.0, or net11.0")
 endif()
+option(PETROL_BUNDLE_DOTNET_RUNTIME "Copy a private .NET runtime (host/fxr + Microsoft.NETCore.App) into <out>/dotnet" OFF)
 
 find_program(PETROL_DOTNET dotnet)
 if(NOT PETROL_DOTNET)
@@ -118,13 +119,24 @@ add_custom_command(
     DEPENDS "${debug_overlay_project}" ${debug_overlay_sources} "${api_dll}" "${CMAKE_CURRENT_LIST_FILE}"
     VERBATIM)
 add_custom_target(PetrolEngine.CSharp.DebugOverlay DEPENDS "${debug_overlay_dll}")
-set(runtime_files "${coral_dll}" "${coral_config}" "${api_dll}" "${debug_overlay_dll}")
+set(managed_runtime_files "${coral_dll}" "${coral_config}" "${api_dll}" "${debug_overlay_dll}")
+set(native_runtime_files)
 if(WIN32)
-    list(APPEND runtime_files "${nethost_include}/nethost.dll")
+    list(APPEND native_runtime_files "${nethost_include}/nethost.dll")
+endif()
+set(runtime_files ${managed_runtime_files} ${native_runtime_files})
+set(_managed_copy_commands
+    COMMAND "${CMAKE_COMMAND}" -E make_directory
+            "${PETROL_RUNTIME_MANAGED_DIR}" "${PETROL_RUNTIME_BIN_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            ${managed_runtime_files} "${PETROL_RUNTIME_MANAGED_DIR}")
+if(native_runtime_files)
+    list(APPEND _managed_copy_commands
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                ${native_runtime_files} "${PETROL_RUNTIME_BIN_DIR}")
 endif()
 add_custom_target(PetrolEngine.CSharp.Managed
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${runtime_files} "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    ${_managed_copy_commands}
     DEPENDS ${runtime_files}
     VERBATIM)
 
@@ -142,7 +154,88 @@ if(PETROL_ENABLE_RMLUI)
     target_compile_definitions(PetrolEngine.CSharp PRIVATE PETROL_ENABLE_RMLUI)
 endif()
 add_dependencies(PetrolEngine.CSharp PetrolEngine.CSharp.Managed)
-install(FILES ${runtime_files} DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES ${managed_runtime_files} DESTINATION "${PETROL_INSTALL_MANAGED_BINDIR}")
+if(native_runtime_files)
+    install(FILES ${native_runtime_files} DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}")
+endif()
+
+if(PETROL_BUNDLE_DOTNET_RUNTIME)
+    set(_petrol_dotnet_fxr_root "${dotnet_root}/host/fxr")
+    set(_petrol_dotnet_shared_root "${dotnet_root}/shared/Microsoft.NETCore.App")
+    set(_petrol_dotnet_fxr_versions)
+    set(_petrol_dotnet_shared_versions)
+    file(GLOB _petrol_dotnet_fxr_dirs LIST_DIRECTORIES true "${_petrol_dotnet_fxr_root}/*")
+    foreach(_dir IN LISTS _petrol_dotnet_fxr_dirs)
+        if(IS_DIRECTORY "${_dir}")
+            get_filename_component(_name "${_dir}" NAME)
+            if(_name MATCHES "^${dotnet_major}\\.")
+                list(APPEND _petrol_dotnet_fxr_versions "${_name}")
+            endif()
+        endif()
+    endforeach()
+    file(GLOB _petrol_dotnet_shared_dirs LIST_DIRECTORIES true "${_petrol_dotnet_shared_root}/*")
+    foreach(_dir IN LISTS _petrol_dotnet_shared_dirs)
+        if(IS_DIRECTORY "${_dir}")
+            get_filename_component(_name "${_dir}" NAME)
+            if(_name MATCHES "^${dotnet_major}\\.")
+                list(APPEND _petrol_dotnet_shared_versions "${_name}")
+            endif()
+        endif()
+    endforeach()
+    if(NOT _petrol_dotnet_fxr_versions)
+        message(FATAL_ERROR "PETROL_BUNDLE_DOTNET_RUNTIME: host/fxr >= ${dotnet_major}.0 not found in ${dotnet_root}")
+    endif()
+    if(NOT _petrol_dotnet_shared_versions)
+        message(FATAL_ERROR "PETROL_BUNDLE_DOTNET_RUNTIME: shared/Microsoft.NETCore.App >= ${dotnet_major}.0 not found in ${dotnet_root}")
+    endif()
+    list(SORT _petrol_dotnet_fxr_versions COMPARE NATURAL ORDER DESCENDING)
+    list(SORT _petrol_dotnet_shared_versions COMPARE NATURAL ORDER DESCENDING)
+    set(_petrol_dotnet_bundle_version "")
+    foreach(_ver IN LISTS _petrol_dotnet_shared_versions)
+        if(_ver IN_LIST _petrol_dotnet_fxr_versions)
+            set(_petrol_dotnet_bundle_version "${_ver}")
+            break()
+        endif()
+    endforeach()
+    if(_petrol_dotnet_bundle_version)
+        set(_petrol_dotnet_host_version "${_petrol_dotnet_bundle_version}")
+        set(_petrol_dotnet_runtime_version "${_petrol_dotnet_bundle_version}")
+    else()
+        list(GET _petrol_dotnet_fxr_versions 0 _petrol_dotnet_host_version)
+        list(GET _petrol_dotnet_shared_versions 0 _petrol_dotnet_runtime_version)
+    endif()
+    message(STATUS
+        "PETROL_BUNDLE_DOTNET_RUNTIME: bundling host/fxr ${_petrol_dotnet_host_version} "
+        "and Microsoft.NETCore.App ${_petrol_dotnet_runtime_version} from ${dotnet_root}")
+    set(_petrol_dotnet_bundle_root "${PETROL_RUNTIME_ROOT}/dotnet")
+    set(_petrol_dotnet_bundle_stamp "${CMAKE_CURRENT_BINARY_DIR}/dotnet-bundle.stamp")
+    file(GLOB_RECURSE _petrol_dotnet_bundle_inputs CONFIGURE_DEPENDS
+        "${_petrol_dotnet_fxr_root}/${_petrol_dotnet_host_version}/*"
+        "${_petrol_dotnet_shared_root}/${_petrol_dotnet_runtime_version}/*")
+    add_custom_command(
+        OUTPUT "${_petrol_dotnet_bundle_stamp}"
+        COMMAND "${CMAKE_COMMAND}" -E rm -rf
+                "${_petrol_dotnet_bundle_root}/host" "${_petrol_dotnet_bundle_root}/shared"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory
+                "${_petrol_dotnet_bundle_root}/host/fxr/${_petrol_dotnet_host_version}"
+                "${_petrol_dotnet_bundle_root}/shared/Microsoft.NETCore.App/${_petrol_dotnet_runtime_version}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+                "${_petrol_dotnet_fxr_root}/${_petrol_dotnet_host_version}"
+                "${_petrol_dotnet_bundle_root}/host/fxr/${_petrol_dotnet_host_version}"
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+                "${_petrol_dotnet_shared_root}/${_petrol_dotnet_runtime_version}"
+                "${_petrol_dotnet_bundle_root}/shared/Microsoft.NETCore.App/${_petrol_dotnet_runtime_version}"
+        COMMAND "${CMAKE_COMMAND}" -E touch "${_petrol_dotnet_bundle_stamp}"
+        DEPENDS ${_petrol_dotnet_bundle_inputs}
+        COMMENT "Staging private .NET runtime to ${_petrol_dotnet_bundle_root}"
+        VERBATIM)
+    add_custom_target(PetrolEngine.CSharp.DotNetRuntime ALL DEPENDS "${_petrol_dotnet_bundle_stamp}")
+    add_dependencies(PetrolEngine.CSharp.Managed PetrolEngine.CSharp.DotNetRuntime)
+    install(DIRECTORY "${_petrol_dotnet_fxr_root}/${_petrol_dotnet_host_version}/"
+            DESTINATION "dotnet/host/fxr/${_petrol_dotnet_host_version}")
+    install(DIRECTORY "${_petrol_dotnet_shared_root}/${_petrol_dotnet_runtime_version}/"
+            DESTINATION "dotnet/shared/Microsoft.NETCore.App/${_petrol_dotnet_runtime_version}")
+endif()
 
 set(test_project "${managed_root}/Petrol.TestMode/Petrol.TestMode.csproj")
 set(test_output "${CMAKE_CURRENT_BINARY_DIR}/test-mode")

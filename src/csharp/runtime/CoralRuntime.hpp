@@ -9,6 +9,8 @@
 #include <Coral/Assembly.hpp>
 #include <Coral/HostInstance.hpp>
 
+#include "ManagedPaths.hpp"
+
 namespace csharp {
     // One CoreCLR/Coral bootstrap per process: Coral's managed dispatch tables are global,
     // so every C# consumer (game modes, mounts) shares this runtime instance.

@@ -156,7 +156,13 @@ void GameObject::updateAnimation(float dt) {
                 [&] { return env.visible && env.visible(*this, m_animationLod.radius); },
                 [&] { return env.culled && env.culled(*this); });
         }
-        m_animationController.update(dt, evaluate, getRotation());
+        // Root motion is expressed in the unit's world frame. When the asset declares an orientation
+        // node, that node carries the unit's public world orientation; Scene::spawnUnit compensates
+        // the synthetic GameObject root rotation so the node lands on the requested world pose.
+        core::math::Quaternion animationUnitRotation = getRotation();
+        if (SceneNode* orient = orientationObject(); orient && orient != this)
+            animationUnitRotation = orient->getRotation();
+        m_animationController.update(dt, evaluate, animationUnitRotation);
         // A timed animation key may disable the unit from inside update(). Disabling removes the
         // controllers and freezes the current SceneNode matrices, so do not overwrite that frozen
         // pose with another evaluation after the callback.
@@ -240,6 +246,10 @@ void GameObject::updateAnimation(float dt) {
     // (key 0 = rest), so a finished one-shot ends exactly back at the bind pose.
     for (size_t i = 0; i < m_activeGroupAnims.size();) {
         ActiveGroupAnim &a = m_activeGroupAnims[i];
+        if (!a.playing) {
+            ++i;
+            continue;
+        }
         const float dur = animGroupLength(a.group);
         a.t += dt * a.speed;
         float t = a.t;
@@ -364,6 +374,7 @@ float GameObject::playAnimGroup(uint64_t groupHash, bool loop, float speed, floa
         if (a.group == groupHash) {
             a.t = startTime; a.speed = speed; a.loop = loop; a.endTime = endTime;
             a.authoredLoop = authoredLoop;
+            a.playing = true;
             applyGroupPose(groupHash, startTime);
             return dur;
         }
@@ -399,7 +410,8 @@ bool GameObject::setAnimGroupTime(uint64_t groupHash, float time) {
     if (git == m_animGroups.end()) return false;
     for (auto &a : m_activeGroupAnims)
         if (a.group == groupHash) { a.t = time; applyGroupPose(groupHash, time); return true; }
-    // Not playing: the set-time operation poses the clip without starting it.
+    // Keep an idle seek available to a subsequent play-to operation.
+    m_activeGroupAnims.push_back({.group = groupHash, .t = time, .playing = false});
     applyGroupPose(groupHash, time);
     return true;
 }
@@ -436,8 +448,9 @@ OOBB GameObject::oobb() const {
     // Place the unit-local box into world space via the unit transform. Size is
     // taken from the local extents so it stays rotation-invariant.
     const core::math::Vector3 localCenter = (lmin + lmax) * 0.5f;
-    const core::math::Vector3 worldCenter = getPosition() + getRotation().rotate(localCenter);
-    return OOBB{worldCenter, lmax - lmin};
+    const auto rotation = getRotation();
+    const core::math::Vector3 worldCenter = getPosition() + rotation.rotate(localCenter);
+    return OOBB{worldCenter, lmax - lmin, rotation};
 }
 
 void GameObject::prepareForLogicalDeletion() {

@@ -12,6 +12,7 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
@@ -355,6 +356,23 @@ namespace physics {
         }
     };
 
+    class BodyActivityListener final : public JPH::BodyActivationListener {
+    public:
+        std::mutex mutex;
+        std::unordered_set<BodyId> watched;
+        std::vector<BodyActivityEvent> events;
+
+        void OnBodyActivated(const JPH::BodyID& id, JPH::uint64) override { record(id, true); }
+        void OnBodyDeactivated(const JPH::BodyID& id, JPH::uint64) override { record(id, false); }
+
+    private:
+        void record(const JPH::BodyID& id, bool awake) {
+            std::lock_guard lock(mutex);
+            const BodyId body = id.GetIndexAndSequenceNumber();
+            if (watched.contains(body)) events.push_back({body, awake});
+        }
+    };
+
     struct PhysicsWorld::Impl {
         PhysicsWorldOptions          options;
         float                        unitDensity = 0.001f;
@@ -372,6 +390,7 @@ namespace physics {
         ObjectVsBPFilter             objVsBp;
         ObjectPairFilter             objPair;
         ScriptContactListener        contacts;
+        BodyActivityListener         activity;
         std::unordered_map<ConstraintId, StoredConstraint> constraints;
         std::unordered_map<BodyId, uint32_t> bodyFilterIds;
         // Immovable, shape-less body used as the world side of one-actor constraints. A null body
@@ -441,6 +460,7 @@ namespace physics {
         // Route contacts of collision-script bodies into a drainable queue.
         m_impl->contacts.scriptBodies = &m_collisionScriptBodies;
         m_impl->system.SetContactListener(&m_impl->contacts);
+        m_impl->system.SetBodyActivationListener(&m_impl->activity);
         // Collision filter state: slot 0 is the shared default used by freshly created bodies.
         m_impl->filterStates.push_back(BodyCollisionFilter{});
         m_impl->groupFilter = new CollisionGroupFilter();
@@ -462,6 +482,7 @@ namespace physics {
     void PhysicsWorld::shutdown() {
         if (!m_ready) return;
         m_triggerBodies.clear();
+        m_impl->system.SetBodyActivationListener(nullptr);
         delete m_impl->jobs;
         delete m_impl->temp;
         delete m_impl;
@@ -788,6 +809,7 @@ namespace physics {
         // Drop active trigger pairs and queued events involving this body synchronously, before
         // Jolt recycles its index/sequence on a later step.
         m_impl->contacts.forgetBody(id);
+        setBodyActivityEventsEnabled(id, false);
         JPH::BodyID b(id);
         auto& bi = m_impl->system.GetBodyInterface();
         // Disabled bodies were already removed from the broadphase by setBodyEnabled(false);
@@ -811,7 +833,13 @@ namespace physics {
                 bi.ActivateBody(b);
             }
         } else {
-            if (bi.IsAdded(b)) bi.RemoveBody(b);
+            if (bi.IsAdded(b)) {
+                bi.RemoveBody(b);
+                // Removing a body from simulation is distinct from it falling asleep.
+                auto& activity = m_impl->activity;
+                std::lock_guard lock(activity.mutex);
+                std::erase_if(activity.events, [id](const auto& event) { return event.body == id; });
+            }
         }
     }
 
@@ -1079,6 +1107,43 @@ namespace physics {
     bool PhysicsWorld::isBodyActive(BodyId id) const {
         if (!m_ready || id == INVALID_BODY) return false;
         return m_impl->system.GetBodyInterface().IsAdded(JPH::BodyID(id));
+    }
+
+    bool PhysicsWorld::isBodyAwake(BodyId id) const {
+        if (!m_ready || id == INVALID_BODY) return false;
+        JPH::BodyLockRead lock(m_impl->system.GetBodyLockInterface(), JPH::BodyID(id));
+        if (!lock.Succeeded()) return false;
+        const auto& body = lock.GetBody();
+        return body.IsInBroadPhase() && (body.IsStatic() || body.IsActive());
+    }
+
+    void PhysicsWorld::setBodyActivityEventsEnabled(BodyId id, bool enabled) {
+        if (!m_ready || id == INVALID_BODY) return;
+        auto& activity = m_impl->activity;
+        std::lock_guard lock(activity.mutex);
+        if (enabled) {
+            activity.watched.insert(id);
+        } else {
+            activity.watched.erase(id);
+            std::erase_if(activity.events, [id](const auto& event) { return event.body == id; });
+        }
+    }
+
+    std::vector<BodyActivityEvent> PhysicsWorld::drainBodyActivityEvents() {
+        if (!m_ready) return {};
+        auto& activity = m_impl->activity;
+        std::lock_guard lock(activity.mutex);
+        std::vector<BodyActivityEvent> events;
+        events.swap(activity.events);
+        return events;
+    }
+
+    void PhysicsWorld::clearBodyActivityEvents() {
+        if (!m_ready) return;
+        auto& activity = m_impl->activity;
+        std::lock_guard lock(activity.mutex);
+        activity.watched.clear();
+        activity.events.clear();
     }
 
     core::math::Vector3 PhysicsWorld::getBodyLinearVelocity(BodyId id) const {

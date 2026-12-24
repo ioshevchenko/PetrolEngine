@@ -1,3 +1,38 @@
+# Keep all test binaries and fixture plugins outside build/out/<cfg>/.
+set(PETROL_TESTS_BIN_DIR "${CMAKE_BINARY_DIR}/tests-bin")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${PETROL_TESTS_BIN_DIR}")
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${PETROL_TESTS_BIN_DIR}")
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${PETROL_TESTS_BIN_DIR}/lib")
+set(CMAKE_PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pdb")
+set(CMAKE_COMPILE_PDB_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/pdb")
+foreach(_petrol_test_config Debug Release RelWithDebInfo MinSizeRel)
+    string(TOUPPER "${_petrol_test_config}" _petrol_test_config_upper)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_${_petrol_test_config_upper} "${PETROL_TESTS_BIN_DIR}")
+    set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_${_petrol_test_config_upper} "${PETROL_TESTS_BIN_DIR}")
+    set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_${_petrol_test_config_upper} "${PETROL_TESTS_BIN_DIR}/lib")
+    set(CMAKE_PDB_OUTPUT_DIRECTORY_${_petrol_test_config_upper} "${CMAKE_BINARY_DIR}/pdb")
+    set(CMAKE_COMPILE_PDB_OUTPUT_DIRECTORY_${_petrol_test_config_upper} "${CMAKE_BINARY_DIR}/pdb")
+endforeach()
+
+# Prepend the native runtime directory to the shared-library search path so tests can load
+# engine DLLs from <out>/bin/<plat>/ without copying them next to test executables.
+function(petrol_configure_test_runtime)
+    set(_env_mods)
+    if(WIN32)
+        list(APPEND _env_mods "PATH=path_list_prepend:${PETROL_RUNTIME_BIN_DIR}")
+    elseif(APPLE)
+        list(APPEND _env_mods "DYLD_LIBRARY_PATH=path_list_prepend:${PETROL_RUNTIME_BIN_DIR}")
+    else()
+        list(APPEND _env_mods "LD_LIBRARY_PATH=path_list_prepend:${PETROL_RUNTIME_BIN_DIR}")
+    endif()
+    foreach(_test_name IN LISTS ARGN)
+        foreach(_env_mod IN LISTS _env_mods)
+            set_property(TEST "${_test_name}" APPEND PROPERTY
+                    ENVIRONMENT_MODIFICATION "${_env_mod}")
+        endforeach()
+    endforeach()
+endfunction()
+
 add_executable(PetrolEngine.Tests
     test_main.cpp
     smoke_test.cpp
@@ -31,13 +66,6 @@ add_executable(PetrolEngine.Tests
     animation_pose_application_test.cpp
     cullsphere_test.cpp
     color_test.cpp
-    navfield_test.cpp
-    navigationsystem_test.cpp
-    navsearchservice_test.cpp
-    coverfield_test.cpp
-    obstaclefield_test.cpp
-    navlinkfilter_test.cpp
-    navtrackerstate_test.cpp
     pausegating_test.cpp
     # TODO(build): re-enable once PetrolEngine.Tests carries Diligent include dirs —
     # render_visibility_test.cpp -> GameObject.hpp -> Mesh.hpp needs Buffer.h. Broken since
@@ -46,12 +74,6 @@ add_executable(PetrolEngine.Tests
     inviewquery_test.cpp
     raycastservice_test.cpp
     ${CMAKE_SOURCE_DIR}/src/world/InViewQuery.cpp
-    ${CMAKE_SOURCE_DIR}/src/world/Navigation/NavField.cpp
-    ${CMAKE_SOURCE_DIR}/src/world/Navigation/NavSearchService.cpp
-    ${CMAKE_SOURCE_DIR}/src/world/Navigation/CoverField.cpp
-    ${CMAKE_SOURCE_DIR}/src/world/Navigation/ObstacleField.cpp
-    ${CMAKE_SOURCE_DIR}/src/world/Navigation/NavLinkFilter.cpp
-    ${CMAKE_SOURCE_DIR}/src/world/Navigation/NavigationSystem.cpp
     ${CMAKE_SOURCE_DIR}/src/world/WorldRegistries.cpp
     # Neutral scripting lifetime/reference sources compiled directly into this
     # lightweight test binary instead of linking a full scripting backend.
@@ -83,6 +105,7 @@ target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Input)
 target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Physics)
 target_link_libraries(PetrolEngine.Tests PRIVATE PetrolEngine.Network)
 add_test(NAME unit COMMAND PetrolEngine.Tests)
+petrol_configure_test_runtime(unit)
 
 add_executable(PetrolEngine.ShaderDescTests test_main.cpp shader_desc_test.cpp)
 target_compile_features(PetrolEngine.ShaderDescTests PRIVATE cxx_std_20)
@@ -91,6 +114,7 @@ target_include_directories(PetrolEngine.ShaderDescTests PRIVATE ${CMAKE_SOURCE_D
 target_compile_definitions(PetrolEngine.ShaderDescTests PRIVATE PETROL_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 target_link_libraries(PetrolEngine.ShaderDescTests PRIVATE PetrolEngine.Render PetrolEngine.Core)
 add_test(NAME shader_desc COMMAND PetrolEngine.ShaderDescTests)
+petrol_configure_test_runtime(shader_desc)
 
 # Dynamic C++ test modules link the shared engine DLL and are loaded by the host tests.
 function(petrol_add_module_host_test_plugin target output_name)
@@ -189,6 +213,7 @@ if(CMAKE_DL_LIBS)
     target_link_libraries(PetrolEngine.ModuleHostTests PRIVATE ${CMAKE_DL_LIBS})
 endif()
 add_test(NAME module_host COMMAND PetrolEngine.ModuleHostTests)
+petrol_configure_test_runtime(module_host)
 
 if(PETROL_ENABLE_RMLUI)
     add_executable(PetrolEngine.RmlUiTests test_main.cpp rmlui_test.cpp)
@@ -197,6 +222,7 @@ if(PETROL_ENABLE_RMLUI)
     target_include_directories(PetrolEngine.RmlUiTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(PetrolEngine.RmlUiTests PRIVATE PetrolEngine.RmlUi PetrolEngine.Core)
     add_test(NAME rmlui COMMAND PetrolEngine.RmlUiTests)
+    petrol_configure_test_runtime(rmlui)
 endif()
 
 if(PETROL_ENABLE_CSHARP)
@@ -210,7 +236,8 @@ if(PETROL_ENABLE_CSHARP)
     get_target_property(csharp_test_assembly PetrolEngine.CSharp.TestMode PETROL_MANAGED_ASSEMBLY)
     get_target_property(csharp_sandbox_bad_assembly PetrolEngine.CSharp.SandboxViolations PETROL_MANAGED_ASSEMBLY)
     add_test(NAME csharp_runtime COMMAND PetrolEngine.CSharpTests
-        "${csharp_test_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>" "${csharp_sandbox_bad_assembly}")
+        "${csharp_test_assembly}" "${PETROL_RUNTIME_ROOT}" "${csharp_sandbox_bad_assembly}")
+    petrol_configure_test_runtime(csharp_runtime)
 
     add_executable(PetrolEngine.CSharpMountTests csharp_mount_test.cpp)
     target_compile_features(PetrolEngine.CSharpMountTests PRIVATE cxx_std_20)
@@ -218,7 +245,8 @@ if(PETROL_ENABLE_CSHARP)
     add_dependencies(PetrolEngine.CSharpMountTests PetrolEngine.CSharp.TestMount)
     get_target_property(csharp_mount_assembly PetrolEngine.CSharp.TestMount PETROL_MANAGED_ASSEMBLY)
     add_test(NAME csharp_mount COMMAND PetrolEngine.CSharpMountTests
-        "${csharp_mount_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>")
+        "${csharp_mount_assembly}" "${PETROL_RUNTIME_ROOT}")
+    petrol_configure_test_runtime(csharp_mount)
 
     add_executable(PetrolEngine.CSharpSceneTests csharp_scene_test.cpp)
     target_compile_features(PetrolEngine.CSharpSceneTests PRIVATE cxx_std_20)
@@ -232,17 +260,20 @@ if(PETROL_ENABLE_CSHARP)
     get_target_property(csharp_scene_fallback_assembly PetrolEngine.CSharp.SceneFallbackMode PETROL_MANAGED_ASSEMBLY)
     add_test(NAME csharp_scene COMMAND PetrolEngine.CSharpSceneTests
         "${csharp_scene_mount_assembly}" "${csharp_scene_mode_assembly}"
-        "${csharp_scene_fallback_assembly}" "$<TARGET_FILE_DIR:PetrolEngine.CSharpTests>")
+        "${csharp_scene_fallback_assembly}" "${PETROL_RUNTIME_ROOT}")
+    petrol_configure_test_runtime(csharp_scene)
 
     get_target_property(csharp_debug_overlay_assembly PetrolEngine.CSharp.DebugOverlay PETROL_MANAGED_ASSEMBLY)
     get_target_property(csharp_sandbox_tests_assembly PetrolEngine.CSharp.SandboxTests PETROL_MANAGED_ASSEMBLY)
     add_test(NAME csharp_sandbox COMMAND "${PETROL_DOTNET}" "${csharp_sandbox_tests_assembly}"
         "${csharp_test_assembly}" "${csharp_debug_overlay_assembly}" "${csharp_sandbox_bad_assembly}")
+    petrol_configure_test_runtime(csharp_sandbox)
 endif()
 
 add_executable(PetrolEngine.GameMountTests test_main.cpp gamemounts_test.cpp)
 target_link_libraries(PetrolEngine.GameMountTests PRIVATE PetrolEngine.Core)
 add_test(NAME game_mounts COMMAND PetrolEngine.GameMountTests)
+petrol_configure_test_runtime(game_mounts)
 
 if(WIN32)
     add_executable(PetrolEngine.HttpTests test_main.cpp http_request_test.cpp
@@ -251,4 +282,5 @@ if(WIN32)
     target_include_directories(PetrolEngine.HttpTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(PetrolEngine.HttpTests PRIVATE libcurl ws2_32)
     add_test(NAME network_http COMMAND PetrolEngine.HttpTests)
+    petrol_configure_test_runtime(network_http)
 endif()

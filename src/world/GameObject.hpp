@@ -282,6 +282,7 @@ private:
         uint64_t group = 0; float t = 0.f; float speed = 1.f; bool loop = false;
         float endTime = -1.f;
         bool authoredLoop = false; // preserve unbounded group time for curve-local loops
+        bool playing = true;
     };
     std::vector<ActiveGroupAnim> m_activeGroupAnims;
     // Write the group's sampled pose at time t onto its SceneNode nodes (see updateAnimation).
@@ -527,7 +528,12 @@ public:
         return m_animationController.pose().root.hasPosition
             || m_animationController.pose().root.hasRotation;
     }
-    bool hasAnimation() const { return m_animationController.machine().active() || !m_activeGroupAnims.empty(); }
+    bool hasAnimation() const {
+        if (m_animationController.machine().active()) return true;
+        for (const auto& anim : m_activeGroupAnims)
+            if (anim.playing) return true;
+        return false;
+    }
 
     // Animation definition asset path (its <modifier type="ik"> set — see AnimationStateMachine::
     // loadIkModifiers). 0 = no rig-specific modifiers.
@@ -545,14 +551,11 @@ public:
     // level.
     bool isAnimGroupPlaying(uint64_t groupHash) const {
         for (const auto& a : m_activeGroupAnims)
-            if (a.group == groupHash) return true;
+            if (a.group == groupHash) return a.playing;
         return false;
     }
 
-    // Current playhead of a named group, 0 if it is not playing. Same reasoning as
-    // isAnimGroupPlaying: sequence timing computes `end_time = anim_time(name) + duration`,
-    // so a constant 0 makes every animation sequence element measure its duration from the start
-    // of the clip instead of from where the clip actually is.
+    // Current playhead, including the phase explicitly selected while the group is idle.
     float animGroupTime(uint64_t groupHash) const {
         for (const auto& a : m_activeGroupAnims)
             if (a.group == groupHash) return a.t;

@@ -1,4 +1,7 @@
 #define SDL_MAIN_USE_CALLBACKS 1
+// The SDL entry point lives in the thin launcher executable; this translation unit
+// is built into PetrolEngine.App and exports petrol_run_app().
+#define SDL_MAIN_HANDLED 1
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -39,6 +42,7 @@
 #include <vector>
 
 #include "core/Package/DirectoryPackageSource.hpp"
+#include "csharp/runtime/ManagedPaths.hpp"
 #include "csharp/runtime/CSharpMount.hpp"
 #include "csharp/runtime/CSharpOverlay.hpp"
 #include "csharp/runtime/CSharpRuntime.hpp"
@@ -55,9 +59,24 @@ static std::filesystem::path csharpPath(std::string_view value) {
     return std::u8string(value.begin(), value.end());
 }
 
+static std::filesystem::path resolveShadersDirectory(const std::filesystem::path& basePath) {
+    std::error_code error;
+    const auto nested = basePath / "core" / "shaders";
+    if (std::filesystem::is_directory(nested, error) && !error) return nested;
+    return basePath / "shaders";
+}
+
 static std::filesystem::path csharpExecutableBasePath() {
-    if (const char* rawBase = SDL_GetBasePath(); rawBase && *rawBase)
-        return std::filesystem::path(rawBase);
+    if (const char* rawBase = SDL_GetBasePath(); rawBase && *rawBase) {
+        auto base = std::filesystem::path(rawBase);
+        // The launcher executable lives in the runtime root. Normalize a path that points
+        // inside bin/<platform> back to the root for compatibility with standalone runs.
+        const auto leaf = base.filename().string();
+        if ((leaf == "win64" || leaf == "linux64" || leaf == "macos") &&
+            base.parent_path().filename() == "bin")
+            base = base.parent_path().parent_path();
+        return base;
+    }
     return {};
 }
 
@@ -598,7 +617,9 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
             const auto flag = std::string("--") + option;
             if (value.empty() && std::ranges::find(args.raw(), flag) != args.raw().end())
                 throw std::runtime_error(flag + " requires an assembly path");
-            if (!value.empty() && !std::filesystem::is_regular_file(csharpPath(value)))
+            if (!value.empty() && !std::filesystem::is_regular_file(csharpPath(value)) &&
+                !std::filesystem::is_regular_file(
+                    csharp::resolveManagedAssemblyPath(executableBasePath, csharpPath(value).filename().string())))
                 throw std::runtime_error(std::string("Cannot open --") + option + " assembly: " + value);
         }
 #endif
@@ -673,14 +694,21 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
 #ifdef PETROL_ENABLE_CSHARP
         if (enableDebugOverlay) {
             if (!makeRuntime) throw std::runtime_error("--debug-overlay requires an active game runtime");
-            const auto debugOverlayPath = executableBasePath / "Petrol.DebugOverlay.dll";
+            const auto debugOverlayPath = csharp::resolveManagedAssemblyPath(
+                executableBasePath, "Petrol.DebugOverlay.dll");
             if (!std::filesystem::is_regular_file(debugOverlayPath))
                 throw std::runtime_error("Built-in debug overlay not found: " + debugOverlayPath.string());
             engine->addOverlay(std::make_unique<csharp::CSharpOverlay>(debugOverlayPath, basePath));
         }
         if (!csharpOverlay.empty()) {
             if (!makeRuntime) throw std::runtime_error("--csharp-overlay requires an active game runtime");
-            engine->addOverlay(std::make_unique<csharp::CSharpOverlay>(csharpPath(csharpOverlay), basePath));
+            auto overlayAssembly = csharpPath(csharpOverlay);
+            if (!std::filesystem::is_regular_file(overlayAssembly)) {
+                const auto resolved = csharp::resolveManagedAssemblyPath(
+                    executableBasePath, overlayAssembly.filename().string());
+                if (std::filesystem::is_regular_file(resolved)) overlayAssembly = resolved;
+            }
+            engine->addOverlay(std::make_unique<csharp::CSharpOverlay>(overlayAssembly, basePath));
         }
 #endif
     } catch (const std::exception& error) {
@@ -741,7 +769,8 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[]) {
     {
         if (!gfx->shaderManager()) {
             const auto base = std::filesystem::path(basePath);
-            gfx->initShaderSystem(base / "shaders", base / "cache" / "shaders", moduleShaderDirs);
+            gfx->initShaderSystem(resolveShadersDirectory(base), base / "cache" / "shaders",
+                                  moduleShaderDirs);
         }
         core::package::IPackageSource* packageSource = nullptr;
         if (auto* packages = core::manager::PackageManager::instance())
@@ -911,4 +940,16 @@ void SDL_AppQuit(void *appstate, SDL_AppResult result) {
     }
 
     render::font::FontManager::instance()->clear();
+}
+
+#if defined(_WIN32)
+#define PETROL_APP_EXPORT __declspec(dllexport)
+#else
+#define PETROL_APP_EXPORT __attribute__((visibility("default")))
+#endif
+
+extern "C" PETROL_APP_EXPORT int petrol_run_app(int argc, char** argv) {
+    SDL_SetMainReady();
+    return SDL_EnterAppMainCallbacks(argc, argv, SDL_AppInit, SDL_AppIterate,
+                                     SDL_AppEvent, SDL_AppQuit);
 }

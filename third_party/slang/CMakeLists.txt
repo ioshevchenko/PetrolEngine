@@ -46,7 +46,7 @@ if(WIN32)
         COMMENT "Copying Slang DLLs"
         VERBATIM
     )
-    install(FILES ${_slang_runtime_dlls} DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES ${_slang_runtime_dlls} DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}")
 elseif(APPLE)
     set_target_properties(slang PROPERTIES
         IMPORTED_LOCATION "${SLANG_ROOT}/lib/libslang.dylib"
@@ -57,6 +57,6 @@ else()
     )
     file(GLOB _slang_linux_libs "${SLANG_ROOT}/lib/libslang*.so*")
     if(_slang_linux_libs)
-        install(FILES ${_slang_linux_libs} DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+        install(FILES ${_slang_linux_libs} DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}")
     endif()
 endif()

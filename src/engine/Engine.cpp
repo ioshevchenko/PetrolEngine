@@ -139,7 +139,11 @@ namespace core {
 
         if (renderer) {
             auto base = std::filesystem::path(basePath);
-            renderer->initShaderSystem(base / "shaders", base / "cache" / "shaders",
+            auto shaderDir = base / "core" / "shaders";
+            std::error_code shaderError;
+            if (!std::filesystem::is_directory(shaderDir, shaderError) || shaderError)
+                shaderDir = base / "shaders";
+            renderer->initShaderSystem(shaderDir, base / "cache" / "shaders",
                                        moduleShaderDirs);
         }
         m_runtime->loadStartupAssets(renderer);

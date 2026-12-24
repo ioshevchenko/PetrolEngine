@@ -101,14 +101,87 @@ namespace csharp {
         return canonicalPath;
     }
 
+    std::filesystem::path resolveManagedAssemblyPath(
+            const std::filesystem::path& runtimeDirectory,
+            const std::string& fileName) {
+        std::error_code error;
+        std::vector<std::filesystem::path> roots;
+        const auto addRoot = [&roots](const std::filesystem::path& root) {
+            if (root.empty()) return;
+            const auto normalized = root.lexically_normal();
+            if (std::find(roots.begin(), roots.end(), normalized) == roots.end())
+                roots.push_back(normalized);
+        };
+        addRoot(runtimeDirectory);
+        if (runtimeDirectory.filename() == "managed" &&
+            runtimeDirectory.parent_path().filename() == "bin") {
+            addRoot(runtimeDirectory.parent_path().parent_path());
+        } else if (runtimeDirectory.parent_path().filename() == "bin") {
+            addRoot(runtimeDirectory.parent_path().parent_path());
+        }
+
+        std::vector<std::filesystem::path> candidates;
+        for (const auto& root : roots) {
+            candidates.push_back(root / "bin" / "managed" / fileName);
+            candidates.push_back(root / fileName);
+        }
+        for (const auto& candidate : candidates) {
+            if (std::filesystem::is_regular_file(candidate, error) && !error)
+                return candidate;
+        }
+        return candidates.empty() ? std::filesystem::path{} : candidates.front();
+    }
+
     CoralRuntime::CoralRuntime(const std::filesystem::path& directory) : directory(directory) {
+        std::error_code ec;
+        std::filesystem::path coralDirectory = directory;
+        if (std::filesystem::is_regular_file(
+                    directory / "bin" / "managed" / "Coral.Managed.dll", ec) && !ec) {
+            coralDirectory = directory / "bin" / "managed";
+        } else if (!std::filesystem::is_regular_file(
+                           directory / "Coral.Managed.dll", ec) || ec) {
+            std::filesystem::path rootCandidate = directory;
+            if (directory.filename() == "managed" &&
+                directory.parent_path().filename() == "bin") {
+                rootCandidate = directory.parent_path().parent_path();
+            } else if (directory.parent_path().filename() == "bin") {
+                rootCandidate = directory.parent_path().parent_path();
+            }
+            if (std::filesystem::is_regular_file(
+                        rootCandidate / "bin" / "managed" / "Coral.Managed.dll", ec) && !ec) {
+                coralDirectory = rootCandidate / "bin" / "managed";
+            } else if (std::filesystem::is_directory(directory / "bin" / "managed", ec) && !ec) {
+                coralDirectory = directory / "bin" / "managed";
+            }
+        }
+
         sanitizeDotNetEnvironment();
+
+        // Private .NET runtime layout: <root>/dotnet/{host/fxr,shared/Microsoft.NETCore.App}.
+        // Check both beside the supplied directory (runtime root) and two levels up when the
+        // caller passed <root>/bin/managed directly.
+        std::vector<std::filesystem::path> rootCandidates;
+        rootCandidates.push_back(directory);
+        rootCandidates.push_back(directory.parent_path().parent_path());
+        if (coralDirectory != directory) {
+            rootCandidates.push_back(coralDirectory.parent_path().parent_path());
+        }
+        for (const auto& candidateRoot : rootCandidates) {
+            if (candidateRoot.empty()) continue;
+            const auto fxrDir = candidateRoot / "dotnet" / "host" / "fxr";
+            if (std::filesystem::is_directory(fxrDir, ec) && !ec) {
+                setEnvVar("DOTNET_ROOT", utf8Path(candidateRoot / "dotnet").c_str());
+                setEnvVar("DOTNET_MULTILEVEL_LOOKUP", "0");
+                break;
+            }
+        }
+
         const auto status = host.Initialize({
-            .CoralDirectory = directory.string(),
+            .CoralDirectory = coralDirectory.string(),
             .MessageFilter = Coral::MessageLevel::Warning | Coral::MessageLevel::Error,
         });
         if (status != Coral::CoralInitStatus::Success)
-            throw std::runtime_error("Could not start Coral from " + utf8Path(directory));
+            throw std::runtime_error("Could not start Coral from " + utf8Path(coralDirectory));
     }
 
     CoralRuntime::~CoralRuntime() { host.Shutdown(); }
@@ -154,12 +227,13 @@ namespace csharp {
             return active;
         }
         auto runtime = acquireCoralRuntime(normalized);
-        const auto apiPath = validateManagedAssemblyPath(normalized / "Petrol.Api.dll", normalized);
+        const auto apiPath = validateManagedAssemblyPath(
+            resolveManagedAssemblyPath(normalized, "Petrol.Api.dll"), normalized);
         auto shared = std::make_shared<SharedPetrolApi>();
         shared->runtimeDirectory = normalized;
         shared->runtime = runtime;
         shared->context = runtime->host.CreateSharedAssemblyLoadContext(
-            "Petrol.Api", utf8Path(normalized));
+            "Petrol.Api", utf8Path(apiPath.parent_path()));
         if (shared->context.GetContextId() == -1)
             throw std::runtime_error("Could not create the shared C# Petrol.Api load context");
         auto& assembly = shared->context.LoadAssembly(utf8Path(apiPath));

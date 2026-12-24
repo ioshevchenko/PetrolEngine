@@ -16,7 +16,6 @@
 #include "core/Idstring.hpp"
 #include "core/Math/Vector3.hpp"
 #include "Manager/UnitManager.h"
-#include "Navigation/NavigationSystem.hpp"
 #include "SceneNode.hpp"
 #include "InViewQuery.hpp"
 #include "render/Camera.hpp"
@@ -38,10 +37,6 @@ namespace core {
         AssetResourceLoadedHook m_assetResourceLoadedHook;
         AssetSpecsHook m_assetSpecsHook;
         std::unique_ptr<manager::UnitManager> m_units;
-        // Навигационное/AI-состояние движка. Живёт со Scene; сбрасывается на
-        // exec/level swap через navigation().reset(), потому что привязано к скриптовому состоянию.
-        std::unique_ptr<world::navigation::NavigationSystem> m_navigation =
-            std::make_unique<world::navigation::NavigationSystem>();
         render::manager::EffectManager m_effectManager;
         render::DiligentRenderer* m_renderer = nullptr;
         // World3D GUI: runtime-owned scene GUI (neutral interface) drawn in the
@@ -112,7 +107,6 @@ namespace core {
 
         render::manager::EffectManager& effectManager();
         manager::UnitManager* unitManager() const { return m_units.get(); }
-        world::navigation::NavigationSystem& navigation() const { return *m_navigation; }
 
         // Spawns a unit through the highest-priority descriptor loader; when no loader claims the
         // unit or its descriptor callback declines, the neutral empty placeholder object is created.

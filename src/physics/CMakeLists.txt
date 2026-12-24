@@ -15,7 +15,7 @@ target_link_libraries(${PROJECT_NAME}.Physics
 )
 
 if(WIN32)
-    install(FILES "$<TARGET_FILE:Jolt::Jolt>" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES "$<TARGET_FILE:Jolt::Jolt>" DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}")
 else()
     install(FILES "$<TARGET_FILE:Jolt::Jolt>" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
 endif()

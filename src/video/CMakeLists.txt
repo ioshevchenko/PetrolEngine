@@ -126,13 +126,13 @@ if(WIN32)
             "Expected avcodec-*.dll, avformat-*.dll, avutil-*.dll, swscale-*.dll and swresample-*.dll.")
     endif()
     add_custom_target(FFmpegCopy ALL
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${PETROL_RUNTIME_BIN_DIR}"
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
                     ${FFMPEG_RUNTIME_DLLS}
-                    "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-            COMMENT "Copying FFmpeg runtime DLLs from ${_ffmpeg_root}/bin to ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+                    "${PETROL_RUNTIME_BIN_DIR}"
+            COMMENT "Copying FFmpeg runtime DLLs from ${_ffmpeg_root}/bin to ${PETROL_RUNTIME_BIN_DIR}"
             VERBATIM
     )
     add_dependencies(${PROJECT_NAME}.Video FFmpegCopy)
-    install(FILES ${FFMPEG_RUNTIME_DLLS} DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(FILES ${FFMPEG_RUNTIME_DLLS} DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}")
 endif()

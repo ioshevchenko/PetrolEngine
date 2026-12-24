@@ -78,6 +78,11 @@ namespace physics {
         bool entered = false;
     };
 
+    struct BodyActivityEvent {
+        BodyId body = INVALID_BODY;
+        bool awake = false;
+    };
+
     class PhysicsWorld {
     public:
         static PhysicsWorld& instance();
@@ -178,6 +183,11 @@ namespace physics {
         // removed from the broadphase and answers no query — the collision overlay uses this so it
         // never draws a shape the physics world is not actually using.
         bool isBodyActive(BodyId id) const;
+        // An added body is awake if it is static or currently simulating.
+        bool isBodyAwake(BodyId id) const;
+        void setBodyActivityEventsEnabled(BodyId id, bool enabled);
+        std::vector<BodyActivityEvent> drainBodyActivityEvents();
+        void clearBodyActivityEvents();
 
         // Live velocities of a dynamic body (simulation units: units/s, rad/s). {0,0,0} if invalid.
         core::math::Vector3 getBodyLinearVelocity(BodyId id) const;

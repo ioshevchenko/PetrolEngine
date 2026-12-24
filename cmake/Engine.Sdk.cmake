@@ -49,8 +49,8 @@ endforeach()
 
 install(TARGETS ${_petrol_sdk_targets}
         EXPORT PetrolEngineTargets
-        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
-        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        RUNTIME DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}"
+        LIBRARY DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}"
         ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
 )
 
@@ -65,7 +65,7 @@ install(DIRECTORY "${CMAKE_SOURCE_DIR}/shaders/"
         DESTINATION "${_petrol_sdk_inc}"
         FILES_MATCHING PATTERN "*.h" PATTERN "*.hpp")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/shaders/"
-        DESTINATION "${CMAKE_INSTALL_BINDIR}/shaders")
+        DESTINATION "${PETROL_INSTALL_SHADERS_DIR}")
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/third_party/curl/include/"
         DESTINATION "${_petrol_sdk_inc}"
         FILES_MATCHING PATTERN "*.h")
@@ -390,9 +390,11 @@ function(_petrol_append_wrapper content_var wrapper mode)
                 install(FILES "${_lib_expr}" DESTINATION "${_lib_dest}")
                 if(_type STREQUAL "SHARED_LIBRARY")
                     if(WIN32)
-                        install(FILES "$<TARGET_FILE:${_lt}>" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+                        install(FILES "$<TARGET_FILE:${_lt}>"
+                                DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}")
                     else()
-                        install(FILES "$<TARGET_SONAME_FILE:${_lt}>" DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+                        install(FILES "$<TARGET_SONAME_FILE:${_lt}>"
+                                DESTINATION "${PETROL_INSTALL_RUNTIME_BINDIR}")
                     endif()
                 endif()
             endif()
@@ -487,7 +489,9 @@ set(_petrol_build_cmake_dir "${CMAKE_BINARY_DIR}/lib/cmake/PetrolEngine")
 file(MAKE_DIRECTORY "${_petrol_build_cmake_dir}")
 
 set(PETROL_SDK_IS_INSTALL_TREE FALSE)
-set(PETROL_BUILD_BIN_DIR "${COMPILE_OUTPUT_FOLDER}")
+set(PETROL_BUILD_BIN_DIR "${PETROL_RUNTIME_BIN_DIR}")
+set(PETROL_BUILD_MANAGED_DIR "${PETROL_RUNTIME_MANAGED_DIR}")
+set(PETROL_BUILD_RUNTIME_ROOT "${PETROL_RUNTIME_ROOT}")
 configure_package_config_file(
         "${CMAKE_CURRENT_LIST_DIR}/PetrolEngineConfig.cmake.in"
         "${CMAKE_BINARY_DIR}/PetrolEngineConfig.cmake"
@@ -536,7 +540,7 @@ configure_package_config_file(
         "${CMAKE_CURRENT_LIST_DIR}/PetrolEngineConfig.cmake.in"
         "${_petrol_install_staging}/PetrolEngineConfig.cmake"
         INSTALL_DESTINATION "${_petrol_install_cmake_dir}"
-        PATH_VARS CMAKE_INSTALL_BINDIR CMAKE_INSTALL_LIBDIR CMAKE_INSTALL_INCLUDEDIR)
+        PATH_VARS CMAKE_INSTALL_LIBDIR CMAKE_INSTALL_INCLUDEDIR)
 configure_file("${CMAKE_BINARY_DIR}/PetrolEngineConfigVersion.cmake"
         "${_petrol_install_staging}/PetrolEngineConfigVersion.cmake" COPYONLY)
 _petrol_generate_dependency_file("${_petrol_install_staging}/PetrolEngineDependencies-$<CONFIG>.cmake" install)
