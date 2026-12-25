@@ -70,6 +70,21 @@ namespace physics {
         core::math::Vector3 relativeVelocity;
     };
 
+    // A body-vs-mover contact recorded during the mover push pass. `body` is the pushed body,
+    // `ownerToken` identifies the mover's owning unit, `position` is the approximate contact
+    // point, `normal` is the horizontal push direction, `collisionVelocity` is the body speed
+    // projected onto that direction, and the final three fields report the body and mover
+    // velocities at the contact.
+    struct MoverContactEvent {
+        BodyId body = INVALID_BODY;
+        uint64_t ownerToken = 0;
+        core::math::Vector3 position;
+        core::math::Vector3 normal;
+        core::math::Vector3 collisionVelocity;
+        core::math::Vector3 moverVelocity;
+        core::math::Vector3 bodyVelocity;
+    };
+
     // A sensor (trigger) overlap transition. `triggerBody` is the sensor body, `otherBody` the
     // body entering or leaving it. Events are emitted once per body pair (not per sub-shape).
     struct TriggerEvent {
@@ -83,6 +98,15 @@ namespace physics {
         bool awake = false;
     };
 
+    // Internal bridge used by CharacterController.cpp to reach the Jolt system without putting
+    // Jolt types in this public header. Returns opaque pointers (JPH::PhysicsSystem*, etc.).
+    class PhysicsWorld;
+    class PhysicsWorldJoltAccess {
+    public:
+        static void* system(PhysicsWorld& world);
+        static void* tempAllocator(PhysicsWorld& world);
+    };
+
     class PhysicsWorld {
     public:
         static PhysicsWorld& instance();
@@ -92,6 +116,10 @@ namespace physics {
         void init(const PhysicsWorldOptions& options = {});
         void shutdown();
         bool ready() const { return m_ready; }
+        [[nodiscard]] const PhysicsWorldOptions& options() const { return m_options; }
+        [[nodiscard]] float unitsPerMetre() const { return m_options.unitsPerMetre; }
+        [[nodiscard]] UpAxis upAxis() const { return m_options.upAxis; }
+        [[nodiscard]] core::math::Vector3 gravity() const { return m_options.gravity; }
         void setBodyMotionType(BodyId id, MotionType motion);
         // What kind of body this is. The mover needs it to tell a DYNAMIC prop it may push from the
         // other things sharing the Moving layer — a mover-transparent Static or Kinematic body lands
@@ -130,6 +158,8 @@ namespace physics {
         // Explicit destruction alias matching the trigger/body cleanup contract.
         void destroyBody(BodyId id) { removeBody(id); }
         void setBodyEnabled(BodyId id, bool enabled);
+        // True when the body was created as a sensor (isTrigger). Character movers skip sensors.
+        [[nodiscard]] bool isTriggerBody(BodyId id) const;
 
         // --- Joints (ragdoll / limited_hinge / ball_and_socket / fixed) ------------------------
         // The pivot and axes are passed in WORLD space at the moment the constraint is created.
@@ -237,6 +267,30 @@ namespace physics {
         void setBodyTakesMoverForce(BodyId id, bool on);
         [[nodiscard]] bool bodyTakesMoverForce(BodyId id) const;
 
+        // Extra horizontal speed applied to a pushed body along the mover->body direction.
+        // Zero/negative means no bonus impulse.
+        void setBodyMoverKickVelocity(BodyId id, float velocity);
+        [[nodiscard]] float bodyMoverKickVelocity(BodyId id) const;
+
+        // Whether mover contact callbacks should fire for this body's collision script.
+        void setBodyMoverContactForce(BodyId id, bool on);
+        [[nodiscard]] bool bodyMoverContactForce(BodyId id) const;
+
+        // Recorded mover contacts, drained alongside body contact events by the script layer.
+        void recordMoverContact(const MoverContactEvent& event);
+        std::vector<MoverContactEvent> drainMoverContactEvents();
+
+        // Optional per-body walkable-surface threshold override. When enabled, the cosine replaces
+        // the controller's default threshold for contacts with this body. Disabled by default.
+        void setBodySlopeCosOverride(BodyId id, bool enabled, float cosThreshold);
+        [[nodiscard]] bool getBodySlopeCosOverride(BodyId id, float& outCos) const;
+
+        // Whether the character mover should apply overlap depenetration responses for this body.
+        // Enabled by default; disabled bodies are still found by queries but ignored by the
+        // character depenetration pass.
+        void setBodyMoverDepenetrationEnabled(BodyId id, bool enabled);
+        [[nodiscard]] bool bodyMoverDepenetrationEnabled(BodyId id) const;
+
         // Collision-script callbacks: a body flagged here reports every contact it makes through
         // drainContactEvents(). Flag off = no events.
         void setBodyCollisionScript(BodyId id, bool active);
@@ -267,7 +321,9 @@ namespace physics {
         RaycastHit capsuleCast(const core::math::Vector3& from, const core::math::Vector3& to,
                                float radius, float halfHeight,
                                uint32_t layerMask = 0xFFFFFFFFu,
-                               const std::vector<BodyId>* moverIgnore = nullptr) const;
+                               const std::vector<BodyId>* moverIgnore = nullptr,
+                               bool useSurfaceNormal = false,
+                               bool collideBackFaces = true) const;
 
         // Everything the mover capsule currently overlaps. The mover runs this every frame next to
         // the sweep and pushes the body out along each contact; that pass is also where `standing`
@@ -275,7 +331,20 @@ namespace physics {
         std::vector<OverlapContact> overlapCapsule(const core::math::Vector3& centre, float radius,
                                                    float halfHeight,
                                                    uint32_t layerMask = 0xFFFFFFFFu,
-                                                   const std::vector<BodyId>* moverIgnore = nullptr) const;
+                                                   const std::vector<BodyId>* moverIgnore = nullptr,
+                                                   bool collideBackFaces = true) const;
+
+        // Shape-aware overlap contacts computed analytically against each overlapped body's
+        // sphere, capsule, box, convex hull, triangle mesh or bounds. Uses the same inputs and
+        // filtering as overlapCapsule; `halfHeight` is half the total capsule height and the
+        // capsule spine runs from centre - cylHalf to centre + cylHalf along world up, where
+        // cylHalf = max(halfHeight - radius, 0.01f). Returned normals point out of the overlapped
+        // body toward the capsule and depths are the corresponding penetration distances.
+        std::vector<OverlapContact> overlapCapsuleAnalytic(
+            const core::math::Vector3& centre, float radius, float halfHeight,
+            uint32_t layerMask = 0xFFFFFFFFu,
+            const std::vector<BodyId>* moverIgnore = nullptr,
+            bool collideBackFaces = true) const;
 
         // --- Area (volume-overlap) queries ---------------------------------------------------------
         // Every body whose shape intersects the query volume, deduplicated. These are plain scene
@@ -330,12 +399,14 @@ namespace physics {
                                               const std::vector<BodyId>* moverIgnore = nullptr) const;
 
     private:
+        friend class PhysicsWorldJoltAccess;
         PhysicsWorld() = default;
         ~PhysicsWorld();
         PhysicsWorld(const PhysicsWorld&) = delete;
         PhysicsWorld& operator=(const PhysicsWorld&) = delete;
 
         bool m_ready = false;
+        PhysicsWorldOptions m_options;
         // Bodies the character mover passes through (mover-transparent).
         std::unordered_set<BodyId> m_moverTransparent;
         // Bodies that carry whatever stands on them (standing-velocity flag).

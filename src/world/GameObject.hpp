@@ -270,7 +270,7 @@ private:
     // Groups currently switched on, so activating one knows which others to turn off. A group
     // declared enabled by the asset starts here.
     std::unordered_set<uint64_t> m_activeGraphicGroups;
-    // Group visibility, and the member->groups reverse index the draw-time gate needs.
+    // Group visibility, and the member->groups lookup index the draw-time gate needs.
     std::unordered_map<uint64_t, bool> m_graphicGroupVisible;
     std::unordered_map<uint64_t, std::vector<uint64_t>> m_nodeGroups;
     std::unordered_map<uint64_t, UnitObjectAnim> m_objectAnims;       // object name hash -> tracks
@@ -591,7 +591,7 @@ public:
                           std::unordered_set<uint64_t> activeGroups = {}) {
         m_graphicGroups = std::move(groups);
         m_activeGraphicGroups = std::move(activeGroups);
-        // Reverse index for the draw-time gate, plus each group's initial visibility from its
+        // Lookup index for the draw-time gate, plus each group's initial visibility from its
         // own enabled attr (activeGroups carries the groups that were NOT declared enabled="false").
         m_nodeGroups.clear();
         m_graphicGroupVisible.clear();

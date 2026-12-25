@@ -41,9 +41,10 @@ add_executable(PetrolEngine.Tests
     ipackagesource_test.cpp
     mountmanager_test.cpp
     ip_transport_test.cpp
-    charactermover_test.cpp
+    charactercontroller_test.cpp
     spherecast_test.cpp
     physics_interaction_test.cpp
+    physics_world_test.cpp
     unitmover_test.cpp
     unit_dependencies_network_test.cpp
     animblender_test.cpp

@@ -37,6 +37,9 @@ namespace core {
         float waterDensity = -1.f;             // -1 = not stated
         int collisionScriptFilter = -1;
         float collisionScriptQuietTime = -1.f;
+        float kickVelocity = -1.f;             // -1 = not stated
+        float collisionScriptFilterSpeed = -1.f; // -1 = not stated
+        bool moverCallback = false;
     };
 
     struct CollisionClassDef {
@@ -58,6 +61,10 @@ namespace core {
         float restitution = -1.f;
         float linearDamping = -1.f;
         float angularDamping = -1.f;
+        // Global collision shell added to primitive/convex shapes (mesh_mopp is exact and does
+        // not use it). Original physics settings default is 2.5 cm; per-shape padding is added
+        // on top (a `padding="-2.5"` authored on stair boxes cancels this default exactly).
+        float collisionRadius = 2.5f;
     };
 
     struct PhysicsSettings {

@@ -259,6 +259,10 @@ namespace core {
         float windCoefficient = 0.f;
         float waterDensity = 0.f;
         std::vector<SceneAssetColliderShapeDesc> shapes;
+        bool pushedByMover = false;
+        float kickVelocity = 0.f;
+        bool moverCallback = false;
+        float collisionScriptFilterSpeed = -1.f;
     };
 
     // Joint definition (created/enabled through the runtime's GameObject constraint API).

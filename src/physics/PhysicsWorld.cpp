@@ -35,6 +35,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -382,7 +383,7 @@ namespace physics {
         JPH::TempAllocatorImpl*      temp   = nullptr;
         JPH::JobSystemThreadPool*    jobs   = nullptr;
         // Declared before PhysicsSystem so bodies' CollisionGroup filters outlive the system
-        // (members are destroyed in reverse declaration order).
+        // (members are destroyed in opposite declaration order).
         std::vector<BodyCollisionFilter> filterStates;
         JPH::Ref<CollisionGroupFilter> groupFilter;
         JPH::PhysicsSystem           system;
@@ -393,6 +394,11 @@ namespace physics {
         BodyActivityListener         activity;
         std::unordered_map<ConstraintId, StoredConstraint> constraints;
         std::unordered_map<BodyId, uint32_t> bodyFilterIds;
+        std::unordered_map<BodyId, float> bodySlopeCosOverrides;
+        std::unordered_set<BodyId> bodyMoverDepenetrationDisabled;
+        std::unordered_map<BodyId, float> bodyMoverKickVelocities;
+        std::unordered_set<BodyId> bodyMoverContactForce;
+        std::vector<MoverContactEvent> moverContacts;
         // Immovable, shape-less body used as the world side of one-actor constraints. A null body
         // side means "attached to world"; Jolt's two-body constraints need a real static body, so
         // the null side is resolved here (identity transform makes world-space constraint frames
@@ -419,6 +425,7 @@ namespace physics {
         m_impl->options = options;
         if (!(std::isfinite(m_impl->options.unitsPerMetre) && m_impl->options.unitsPerMetre > 0.f))
             m_impl->options.unitsPerMetre = PhysicsWorldOptions{}.unitsPerMetre;
+        m_options = m_impl->options;
         {
             const float units = m_impl->options.unitsPerMetre;
             // Water density in kg per cubic simulation unit, plus Jolt's metre-based limits scaled
@@ -449,11 +456,13 @@ namespace physics {
             const float scale = m_impl->options.unitsPerMetre;
             ps.mSpeculativeContactDistance    *= scale;
             ps.mPenetrationSlop               *= scale;
-            ps.mLinearCastThreshold           *= scale;
-            ps.mLinearCastMaxPenetration      *= scale;
+            // mLinearCastThreshold and mLinearCastMaxPenetration are dimensionless fractions of a
+            // body's inner radius: they must NOT be scaled by unitsPerMetre.
             ps.mManifoldTolerance             *= scale;
             ps.mMaxPenetrationDistance        *= scale;
             ps.mBodyPairCacheMaxDeltaPositionSq *= scale * scale;   // a squared length
+            ps.mContactPointPreserveLambdaMaxDistSq *= scale * scale; // a squared length
+            ps.mMinVelocityForRestitution     *= scale;
             ps.mPointVelocitySleepThreshold   *= scale;
             m_impl->system.SetPhysicsSettings(ps);
         }
@@ -482,6 +491,13 @@ namespace physics {
     void PhysicsWorld::shutdown() {
         if (!m_ready) return;
         m_triggerBodies.clear();
+        m_moverTransparent.clear();
+        m_givesStandingVelocity.clear();
+        m_takesMoverForce.clear();
+        m_collisionScriptBodies.clear();
+        m_impl->moverContacts.clear();
+        m_impl->bodyMoverKickVelocities.clear();
+        m_impl->bodyMoverContactForce.clear();
         m_impl->system.SetBodyActivationListener(nullptr);
         delete m_impl->jobs;
         delete m_impl->temp;
@@ -584,6 +600,67 @@ namespace physics {
 
     bool PhysicsWorld::bodyTakesMoverForce(BodyId id) const {
         return id != INVALID_BODY && m_takesMoverForce.find(id) != m_takesMoverForce.end();
+    }
+
+    void PhysicsWorld::setBodyMoverKickVelocity(BodyId id, float velocity) {
+        if (!m_ready || !m_impl || id == INVALID_BODY) return;
+        if (velocity > 0.f) m_impl->bodyMoverKickVelocities[id] = velocity;
+        else                m_impl->bodyMoverKickVelocities.erase(id);
+    }
+
+    float PhysicsWorld::bodyMoverKickVelocity(BodyId id) const {
+        if (!m_ready || !m_impl || id == INVALID_BODY) return 0.f;
+        const auto it = m_impl->bodyMoverKickVelocities.find(id);
+        return it == m_impl->bodyMoverKickVelocities.end() ? 0.f : it->second;
+    }
+
+    void PhysicsWorld::setBodyMoverContactForce(BodyId id, bool on) {
+        if (!m_ready || !m_impl || id == INVALID_BODY) return;
+        if (on) m_impl->bodyMoverContactForce.insert(id);
+        else    m_impl->bodyMoverContactForce.erase(id);
+    }
+
+    bool PhysicsWorld::bodyMoverContactForce(BodyId id) const {
+        if (!m_ready || !m_impl || id == INVALID_BODY) return false;
+        return m_impl->bodyMoverContactForce.find(id) != m_impl->bodyMoverContactForce.end();
+    }
+
+    void PhysicsWorld::recordMoverContact(const MoverContactEvent& event) {
+        if (!m_ready || !m_impl) return;
+        m_impl->moverContacts.push_back(event);
+    }
+
+    std::vector<MoverContactEvent> PhysicsWorld::drainMoverContactEvents() {
+        std::vector<MoverContactEvent> out;
+        if (!m_ready || !m_impl) return out;
+        out.swap(m_impl->moverContacts);
+        return out;
+    }
+
+    void PhysicsWorld::setBodySlopeCosOverride(BodyId id, bool enabled, float cosThreshold) {
+        if (!m_ready || !m_impl || id == INVALID_BODY) return;
+        if (enabled) m_impl->bodySlopeCosOverrides[id] = cosThreshold;
+        else          m_impl->bodySlopeCosOverrides.erase(id);
+    }
+
+    bool PhysicsWorld::getBodySlopeCosOverride(BodyId id, float& outCos) const {
+        if (!m_ready || !m_impl || id == INVALID_BODY) return false;
+        const auto it = m_impl->bodySlopeCosOverrides.find(id);
+        if (it == m_impl->bodySlopeCosOverrides.end()) return false;
+        outCos = it->second;
+        return true;
+    }
+
+    void PhysicsWorld::setBodyMoverDepenetrationEnabled(BodyId id, bool enabled) {
+        if (!m_ready || !m_impl || id == INVALID_BODY) return;
+        if (enabled) m_impl->bodyMoverDepenetrationDisabled.erase(id);
+        else          m_impl->bodyMoverDepenetrationDisabled.insert(id);
+    }
+
+    bool PhysicsWorld::bodyMoverDepenetrationEnabled(BodyId id) const {
+        if (!m_ready || !m_impl || id == INVALID_BODY) return false;
+        return m_impl->bodyMoverDepenetrationDisabled.find(id) ==
+               m_impl->bodyMoverDepenetrationDisabled.end();
     }
 
     void PhysicsWorld::addBodyImpulseAtPoint(BodyId id, const core::math::Vector3& impulse,
@@ -734,21 +811,69 @@ namespace physics {
                                         const core::math::Vector3& pos, const core::math::Quaternion& rot,
                                         Layer layer, bool isTrigger) {
         if (!m_ready || vertCount < 3 || indexCount < 3) return INVALID_BODY;
+
+        // Diesel collision sections and BSP faces frequently duplicate vertex positions at
+        // triangle seams. Jolt's MeshShape builds active-edge topology by vertex INDEX, so
+        // unwelded duplicates turn every internal edge into an active boundary edge and make
+        // the character capsule snag/bump on flat floors and stairs. Weld by position first.
+        struct WeldKey {
+            int64_t x, y, z;
+            bool operator==(const WeldKey& o) const { return x == o.x && y == o.y && z == o.z; }
+        };
+        struct WeldHash {
+            size_t operator()(const WeldKey& k) const {
+                uint64_t h = static_cast<uint64_t>(k.x) * 0x9E3779B97F4A7C15ull;
+                h ^= static_cast<uint64_t>(k.y) * 0xBF58476D1CE4E5B9ull + (h << 6) + (h >> 2);
+                h ^= static_cast<uint64_t>(k.z) * 0x94D049BB133111EBull + (h << 6) + (h >> 2);
+                return static_cast<size_t>(h);
+            }
+        };
+        constexpr float kWeldTolerance = 0.01f; // 0.1 mm in centimetre world units
+        constexpr float kWeldToleranceSq = kWeldTolerance * kWeldTolerance;
+        auto quantize = [](float v) {
+            return static_cast<int64_t>(std::llround(v / kWeldTolerance));
+        };
+        std::unordered_map<WeldKey, uint32_t, WeldHash> weldMap;
+        weldMap.reserve(vertCount);
+        std::vector<uint32_t> remap(vertCount, 0);
         JPH::VertexList vlist;
-        vlist.reserve(static_cast<size_t>(vertCount));
-        for (size_t i = 0; i < vertCount; ++i)
-            vlist.push_back(JPH::Float3(verts[i*3+0], verts[i*3+1], verts[i*3+2]));
+        vlist.reserve(vertCount);
+        for (size_t i = 0; i < vertCount; ++i) {
+            const float x = verts[i * 3 + 0];
+            const float y = verts[i * 3 + 1];
+            const float z = verts[i * 3 + 2];
+            const WeldKey base{quantize(x), quantize(y), quantize(z)};
+            uint32_t found = UINT32_MAX;
+            for (int dx = -1; dx <= 1 && found == UINT32_MAX; ++dx)
+                for (int dy = -1; dy <= 1 && found == UINT32_MAX; ++dy)
+                    for (int dz = -1; dz <= 1 && found == UINT32_MAX; ++dz) {
+                        const WeldKey k{base.x + dx, base.y + dy, base.z + dz};
+                        const auto it = weldMap.find(k);
+                        if (it == weldMap.end()) continue;
+                        const JPH::Float3& p = vlist[it->second];
+                        const float ddx = p.x - x, ddy = p.y - y, ddz = p.z - z;
+                        if (ddx * ddx + ddy * ddy + ddz * ddz <= kWeldToleranceSq)
+                            found = it->second;
+                    }
+            if (found == UINT32_MAX) {
+                found = static_cast<uint32_t>(vlist.size());
+                vlist.push_back(JPH::Float3(x, y, z));
+                weldMap.emplace(base, found);
+            }
+            remap[i] = found;
+        }
+
         JPH::IndexedTriangleList tris;
         tris.reserve(indexCount / 3);
         for (size_t i = 0; i + 2 < indexCount; i += 3) {
-            const JPH::uint32 a = indices[i], b = indices[i+1], c = indices[i+2];
+            const uint32_t rawA = indices[i], rawB = indices[i + 1], rawC = indices[i + 2];
+            if (rawA >= vertCount || rawB >= vertCount || rawC >= vertCount) continue;
+            const JPH::uint32 a = remap[rawA], b = remap[rawB], c = remap[rawC];
             if (a == b || b == c || a == c) continue;                 // skip degenerate
-            if (a >= vertCount || b >= vertCount || c >= vertCount) continue;
             tris.push_back(JPH::IndexedTriangle(a, b, c, 0));
         }
         if (tris.empty()) return INVALID_BODY;
         JPH::MeshShapeSettings settings(vlist, tris);
-        settings.SetEmbedded();
         JPH::ShapeSettings::ShapeResult res = settings.Create();
         if (res.HasError()) return INVALID_BODY;
         JPH::BodyCreationSettings s(res.Get(), toR(pos), toQ(rot), JPH::EMotionType::Static,
@@ -806,6 +931,12 @@ namespace physics {
         m_collisionScriptBodies.erase(id);
         m_triggerBodies.erase(id);
         m_impl->bodyFilterIds.erase(id);
+        m_impl->bodySlopeCosOverrides.erase(id);
+        m_impl->bodyMoverDepenetrationDisabled.erase(id);
+        m_impl->bodyMoverKickVelocities.erase(id);
+        m_impl->bodyMoverContactForce.erase(id);
+        std::erase_if(m_impl->moverContacts,
+                      [id](const MoverContactEvent& event) { return event.body == id; });
         // Drop active trigger pairs and queued events involving this body synchronously, before
         // Jolt recycles its index/sequence on a later step.
         m_impl->contacts.forgetBody(id);
@@ -1107,6 +1238,19 @@ namespace physics {
     bool PhysicsWorld::isBodyActive(BodyId id) const {
         if (!m_ready || id == INVALID_BODY) return false;
         return m_impl->system.GetBodyInterface().IsAdded(JPH::BodyID(id));
+    }
+
+    bool PhysicsWorld::isTriggerBody(BodyId id) const {
+        return id != INVALID_BODY && m_triggerBodies.find(id) != m_triggerBodies.end();
+    }
+
+    // --- Internal Jolt access for CharacterController (keeps Jolt out of PhysicsWorld.hpp) ---------
+    void* PhysicsWorldJoltAccess::system(PhysicsWorld& world) {
+        return world.m_ready && world.m_impl ? static_cast<void*>(&world.m_impl->system) : nullptr;
+    }
+
+    void* PhysicsWorldJoltAccess::tempAllocator(PhysicsWorld& world) {
+        return world.m_ready && world.m_impl ? static_cast<void*>(world.m_impl->temp) : nullptr;
     }
 
     bool PhysicsWorld::isBodyAwake(BodyId id) const {
@@ -1448,7 +1592,8 @@ namespace physics {
     std::vector<OverlapContact> PhysicsWorld::overlapCapsule(const core::math::Vector3& centre,
                                                              float radius, float halfHeight,
                                                              uint32_t layerMask,
-                                                             const std::vector<BodyId>* moverIgnore) const {
+                                                             const std::vector<BodyId>* moverIgnore,
+                                                             bool collideBackFaces) const {
         std::vector<OverlapContact> out;
         if (!m_ready || radius <= 0.f) return out;
 
@@ -1461,8 +1606,11 @@ namespace physics {
         // Collide with BACK faces too. Once the body has sunk below a floor, that floor's triangles
         // face away from it; ignoring them means no contacts, nothing to push against, and the
         // character stays buried to the waist forever. Depenetration has to be able to climb out
-        // from the inside — this is the one query where back faces matter.
-        settings.mBackFaceMode = JPH::EBackFaceMode::CollideWithBackFaces;
+        // from the inside — this is the one query where back faces matter. A mover configured to
+        // ignore back faces opts out so it can pass through inverted-winding quads.
+        settings.mBackFaceMode = collideBackFaces
+            ? JPH::EBackFaceMode::CollideWithBackFaces
+            : JPH::EBackFaceMode::IgnoreBackFaces;
         JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> collector;
         const MaskObjectLayerFilter objFilter(layerMask);
         const NonTriggerBodyFilter nonTriggerFilter(m_triggerBodies);
@@ -1488,6 +1636,414 @@ namespace physics {
             c.normal = core::math::Vector3(n.GetX(), n.GetY(), n.GetZ());
             c.depth = h.mPenetrationDepth;
             c.body = h.mBodyID2.GetIndexAndSequenceNumber();
+            out.push_back(c);
+        }
+        return out;
+    }
+
+    // --- Analytic capsule overlap ---------------------------------------------------------------
+    namespace {
+        constexpr float kAnalyticEps = 1e-4f;
+        constexpr float kMaxTiny = 1e-8f;
+        constexpr int kMaxMeshOverlapTriangles = 20;
+
+        JPH::Vec3 closestPointOnSegment(const JPH::Vec3& p, const JPH::Vec3& a, const JPH::Vec3& b) {
+            const JPH::Vec3 ab = b - a;
+            const float len2 = ab.LengthSq();
+            if (len2 <= kMaxTiny) return a;
+            const float t = std::clamp((p - a).Dot(ab) / len2, 0.f, 1.f);
+            return a + ab * t;
+        }
+
+        void closestPointsSegmentSegment(const JPH::Vec3& p1, const JPH::Vec3& q1,
+                                         const JPH::Vec3& p2, const JPH::Vec3& q2,
+                                         JPH::Vec3& outC1, JPH::Vec3& outC2) {
+            const JPH::Vec3 d1 = q1 - p1;
+            const JPH::Vec3 d2 = q2 - p2;
+            const JPH::Vec3 r = p1 - p2;
+            const float a = d1.Dot(d1);
+            const float e = d2.Dot(d2);
+            const float f = d2.Dot(r);
+            float s = 0.f;
+            float t = 0.f;
+
+            if (a <= kMaxTiny && e <= kMaxTiny) {
+                outC1 = p1;
+                outC2 = p2;
+                return;
+            }
+            if (a <= kMaxTiny) {
+                s = 0.f;
+                t = std::clamp(f / e, 0.f, 1.f);
+            } else if (e <= kMaxTiny) {
+                t = 0.f;
+                s = std::clamp(-d1.Dot(r) / a, 0.f, 1.f);
+            } else {
+                const float c = d1.Dot(r);
+                const float b = d1.Dot(d2);
+                const float denom = a * e - b * b;
+                if (denom > kMaxTiny * a * e) {
+                    s = std::clamp((b * f - c * e) / denom, 0.f, 1.f);
+                    t = (b * s + f) / e;
+                    if (t < 0.f) {
+                        t = 0.f;
+                        s = std::clamp(-c / a, 0.f, 1.f);
+                    } else if (t > 1.f) {
+                        t = 1.f;
+                        s = std::clamp((b - c) / a, 0.f, 1.f);
+                    }
+                } else {
+                    const float s0 = (p2 - p1).Dot(d1) / a;
+                    const float s1 = (q2 - p1).Dot(d1) / a;
+                    const float lo = std::max(0.f, std::min(s0, s1));
+                    const float hi = std::min(1.f, std::max(s0, s1));
+                    if (lo <= hi) s = 0.5f * (lo + hi);
+                    else s = (std::max(s0, s1) < 0.f) ? 0.f : 1.f;
+                    t = std::clamp((b * s + f) / e, 0.f, 1.f);
+                }
+            }
+            outC1 = p1 + d1 * s;
+            outC2 = p2 + d2 * t;
+        }
+
+        float supportRadiusAlong(const JPH::Vec3& n, const JPH::Vec3& halfExtent) {
+            return std::fabs(n.GetX()) * halfExtent.GetX() +
+                   std::fabs(n.GetY()) * halfExtent.GetY() +
+                   std::fabs(n.GetZ()) * halfExtent.GetZ();
+        }
+
+        JPH::Vec3 boxAxisPushOut(const JPH::Vec3& axis, const JPH::Vec3& pBottom,
+                                 const JPH::Vec3& pTop, float radius, const JPH::Vec3& halfExtent) {
+            const float len2 = axis.LengthSq();
+            if (len2 <= kMaxTiny) return JPH::Vec3::sZero();
+            const JPH::Vec3 n = axis / std::sqrt(len2);
+            const float boxHalf = supportRadiusAlong(n, halfExtent);
+            const float capCenter = n.Dot((pBottom + pTop) * 0.5f);
+            const float capHalf = std::fabs(n.Dot((pBottom - pTop) * 0.5f)) + radius;
+            if (capCenter <= 0.f) {
+                const float depth = std::max(0.f, (capCenter + capHalf) - (-boxHalf));
+                return -n * depth;
+            }
+            const float depth = std::max(0.f, boxHalf - (capCenter - capHalf));
+            return n * depth;
+        }
+
+        JPH::Vec3 capsuleBoxPushOut(const JPH::Vec3& pBottom, const JPH::Vec3& pTop,
+                                    float radius, const JPH::Vec3& halfExtent) {
+            const JPH::Vec3 axes[3] = {
+                JPH::Vec3(1.f, 0.f, 0.f),
+                JPH::Vec3(0.f, 1.f, 0.f),
+                JPH::Vec3(0.f, 0.f, 1.f)
+            };
+            JPH::Vec3 candidates[5];
+            int count = 0;
+            for (int i = 0; i < 3; ++i) candidates[count++] = axes[i];
+            const JPH::Vec3 spine = pBottom - pTop;
+            if (spine.LengthSq() > kMaxTiny) {
+                candidates[count++] = spine.Normalized();
+            }
+            const JPH::Vec3 mid = (pBottom + pTop) * 0.5f;
+            if (mid.LengthSq() > kMaxTiny) {
+                candidates[count++] = (-mid).Normalized();
+            }
+
+            JPH::Vec3 best = JPH::Vec3::sZero();
+            float bestLen2 = std::numeric_limits<float>::max();
+            for (int i = 0; i < count; ++i) {
+                const JPH::Vec3 candidate =
+                    boxAxisPushOut(candidates[i], pBottom, pTop, radius, halfExtent);
+                const float len2 = candidate.LengthSq();
+                if (len2 < bestLen2) {
+                    bestLen2 = len2;
+                    best = candidate;
+                }
+            }
+            return best;
+        }
+
+        JPH::Vec3 capsuleConvexPushOut(const JPH::Vec3& pBottom, const JPH::Vec3& pTop,
+                                       float radius, const JPH::ConvexHullShape& hull) {
+            const JPH::Array<JPH::Plane>& planes = hull.GetPlanes();
+            if (planes.empty()) return JPH::Vec3::sZero();
+
+            JPH::Vec3 best = JPH::Vec3::sZero();
+            float bestDepth = std::numeric_limits<float>::max();
+            for (const JPH::Plane& plane : planes) {
+                const JPH::Vec3 n = plane.GetNormal();
+                const float planeCoord = -plane.GetConstant();
+                const float capMin = std::min(n.Dot(pBottom), n.Dot(pTop)) - radius;
+                const float depth = planeCoord - capMin;
+                if (depth <= 0.f) return JPH::Vec3::sZero();
+                if (depth < bestDepth) {
+                    bestDepth = depth;
+                    best = n * depth;
+                }
+            }
+            return best;
+        }
+
+        bool intervalPushOut(const JPH::Vec3& axis, const JPH::Vec3& pBottom, const JPH::Vec3& pTop,
+                             float radius, const JPH::Vec3& v0, const JPH::Vec3& v1,
+                             const JPH::Vec3& v2, JPH::Vec3& outPush) {
+            const float len2 = axis.LengthSq();
+            if (len2 <= kMaxTiny) return true;
+            const JPH::Vec3 n = axis / std::sqrt(len2);
+            const float capMin = std::min(n.Dot(pBottom), n.Dot(pTop)) - radius;
+            const float capMax = std::max(n.Dot(pBottom), n.Dot(pTop)) + radius;
+            const float triMin = std::min(n.Dot(v0), std::min(n.Dot(v1), n.Dot(v2)));
+            const float triMax = std::max(n.Dot(v0), std::max(n.Dot(v1), n.Dot(v2)));
+            if (capMax <= triMin || triMax <= capMin) return false;
+            const float dA = capMax - triMin;
+            const float dB = triMax - capMin;
+            if (dA <= dB) outPush = -n * dA;
+            else          outPush =  n * dB;
+            return true;
+        }
+
+        bool capsuleTrianglePushOut(const JPH::Vec3& pBottom, const JPH::Vec3& pTop, float radius,
+                                    const JPH::Vec3& v0, const JPH::Vec3& v1, const JPH::Vec3& v2,
+                                    JPH::Vec3& outPush) {
+            const JPH::Vec3 normal = (v1 - v0).Cross(v2 - v0);
+            if (normal.LengthSq() <= kMaxTiny) return false;
+
+            JPH::Vec3 best = JPH::Vec3::sZero();
+            float bestLen2 = std::numeric_limits<float>::max();
+            bool found = false;
+            auto consider = [&](const JPH::Vec3& axis) -> bool {
+                JPH::Vec3 candidate;
+                if (!intervalPushOut(axis, pBottom, pTop, radius, v0, v1, v2, candidate))
+                    return false;
+                const float len2 = candidate.LengthSq();
+                if (!found || len2 < bestLen2) {
+                    best = candidate;
+                    bestLen2 = len2;
+                    found = true;
+                }
+                return true;
+            };
+
+            if (!consider(normal)) return false;
+            const JPH::Vec3 segDir = pTop - pBottom;
+            if (segDir.LengthSq() > kMaxTiny && !consider(segDir)) return false;
+
+            const JPH::Vec3 tri[3] = {v0, v1, v2};
+            for (int i = 0; i < 3; ++i) {
+                const JPH::Vec3 cur = tri[i];
+                const JPH::Vec3 next = tri[(i + 1) % 3];
+                const JPH::Vec3 edge = next - cur;
+                if (edge.LengthSq() <= kMaxTiny) continue;
+                const JPH::Vec3 edgeNormal = normal.Cross(edge);
+                if (edgeNormal.LengthSq() > kMaxTiny && !consider(edgeNormal)) return false;
+                if (segDir.LengthSq() > kMaxTiny) {
+                    const JPH::Vec3 edgeSep = segDir.Cross(edge);
+                    if (edgeSep.LengthSq() > kMaxTiny && !consider(edgeSep)) return false;
+                }
+                for (int j = 0; j < 3; ++j) {
+                    const JPH::Vec3 q = closestPointOnSegment(tri[j], pBottom, pTop);
+                    const JPH::Vec3 dir = tri[j] - q;
+                    if (dir.LengthSq() > kMaxTiny && !consider(dir)) return false;
+                }
+            }
+            if (!found) return false;
+            outPush = best;
+            return best.LengthSq() > kMaxTiny;
+        }
+
+        JPH::Vec3 capsuleMeshPushOut(const JPH::Vec3& pBottom, const JPH::Vec3& pTop, float radius,
+                                     const JPH::MeshShape& mesh) {
+            const JPH::Vec3 lo(std::min(pBottom.GetX(), pTop.GetX()) - radius,
+                               std::min(pBottom.GetY(), pTop.GetY()) - radius,
+                               std::min(pBottom.GetZ(), pTop.GetZ()) - radius);
+            const JPH::Vec3 hi(std::max(pBottom.GetX(), pTop.GetX()) + radius,
+                               std::max(pBottom.GetY(), pTop.GetY()) + radius,
+                               std::max(pBottom.GetZ(), pTop.GetZ()) + radius);
+            JPH::AABox queryBox(lo, hi);
+            JPH::Shape::GetTrianglesContext ctx;
+            mesh.GetTrianglesStart(ctx, queryBox, JPH::Vec3::sZero(),
+                                   JPH::Quat::sIdentity(), JPH::Vec3::sReplicate(1.f));
+
+            constexpr int kTrianglesPerBatch = 32;
+            JPH::Float3 vertices[kTrianglesPerBatch * 3];
+            JPH::Vec3 accum = JPH::Vec3::sZero();
+            int overlapping = 0;
+            for (;;) {
+                const int count = mesh.GetTrianglesNext(ctx, kTrianglesPerBatch, vertices);
+                if (count <= 0) break;
+                for (int i = 0; i < count && overlapping < kMaxMeshOverlapTriangles; ++i) {
+                    const int base = i * 3;
+                    const JPH::Vec3 v0(vertices[base + 0].x, vertices[base + 0].y, vertices[base + 0].z);
+                    const JPH::Vec3 v1(vertices[base + 1].x, vertices[base + 1].y, vertices[base + 1].z);
+                    const JPH::Vec3 v2(vertices[base + 2].x, vertices[base + 2].y, vertices[base + 2].z);
+                    JPH::Vec3 push;
+                    if (!capsuleTrianglePushOut(pBottom, pTop, radius, v0, v1, v2, push))
+                        continue;
+                    const float len2 = push.LengthSq();
+                    if (len2 <= kMaxTiny) continue;
+                    ++overlapping;
+                    const float proj = accum.Dot(push);
+                    if (proj < len2) {
+                        accum += push * (1.f - proj / len2);
+                    }
+                }
+                if (overlapping >= kMaxMeshOverlapTriangles) break;
+            }
+            return accum;
+        }
+    }
+
+    std::vector<OverlapContact> PhysicsWorld::overlapCapsuleAnalytic(
+            const core::math::Vector3& centre, float radius, float halfHeight,
+            uint32_t layerMask, const std::vector<BodyId>* moverIgnore,
+            bool collideBackFaces) const {
+        std::vector<OverlapContact> out;
+        if (!m_ready || radius <= 0.f) return out;
+
+        const float cylHalf = std::max(halfHeight - radius, 0.01f);
+        core::math::Vector3 up(0.f, 0.f, 1.f);
+        switch (m_options.upAxis) {
+            case UpAxis::X: up = {1.f, 0.f, 0.f}; break;
+            case UpAxis::Y: up = {0.f, 1.f, 0.f}; break;
+            case UpAxis::Z:
+            default:        up = {0.f, 0.f, 1.f}; break;
+        }
+        const double bx = double(centre.x) - double(up.x) * double(cylHalf);
+        const double by = double(centre.y) - double(up.y) * double(cylHalf);
+        const double bz = double(centre.z) - double(up.z) * double(cylHalf);
+        const double tx = double(centre.x) + double(up.x) * double(cylHalf);
+        const double ty = double(centre.y) + double(up.y) * double(cylHalf);
+        const double tz = double(centre.z) + double(up.z) * double(cylHalf);
+
+        const std::vector<OverlapContact> candidates =
+            overlapCapsule(centre, radius, halfHeight, layerMask, moverIgnore, collideBackFaces);
+        std::vector<BodyId> bodies;
+        bodies.reserve(candidates.size());
+        for (const OverlapContact& c : candidates) {
+            if (c.body == INVALID_BODY) continue;
+            if (std::find(bodies.begin(), bodies.end(), c.body) != bodies.end()) continue;
+            bodies.push_back(c.body);
+        }
+
+        out.reserve(bodies.size());
+        auto& bi = m_impl->system.GetBodyInterface();
+        for (const BodyId id : bodies) {
+            const JPH::BodyID bodyId(id);
+            if (!bi.IsAdded(bodyId)) continue;
+            JPH::BodyLockRead lock(m_impl->system.GetBodyLockInterface(), bodyId);
+            if (!lock.Succeeded()) continue;
+            const JPH::Body& body = lock.GetBody();
+            const JPH::Shape* shape = body.GetShape();
+            if (!shape) continue;
+
+            const JPH::RVec3 com = body.GetCenterOfMassPosition();
+            const JPH::Quat rot = body.GetRotation();
+            auto toLocal = [&](double wx, double wy, double wz) {
+                const JPH::Vec3 rel(static_cast<float>(wx - com.GetX()),
+                                    static_cast<float>(wy - com.GetY()),
+                                    static_cast<float>(wz - com.GetZ()));
+                return rot.InverseRotate(rel);
+            };
+            const JPH::Vec3 pBottom = toLocal(bx, by, bz);
+            const JPH::Vec3 pTop = toLocal(tx, ty, tz);
+
+            JPH::Vec3 pushLocal = JPH::Vec3::sZero();
+            bool handled = false;
+            const JPH::EShapeType type = shape->GetType();
+            const JPH::EShapeSubType subType = shape->GetSubType();
+            if (type == JPH::EShapeType::Convex) {
+                switch (subType) {
+                    case JPH::EShapeSubType::Sphere: {
+                        const auto* sphere = static_cast<const JPH::SphereShape*>(shape);
+                        const JPH::Vec3 p = closestPointOnSegment(JPH::Vec3::sZero(), pBottom, pTop);
+                        const JPH::Vec3 diff = p; // closest mover point - shape centre (origin)
+                        const float dist = diff.Length();
+                        const float sum = sphere->GetRadius() + radius;
+                        if (dist < sum) {
+                            const JPH::Vec3 unit = dist >= kAnalyticEps
+                                ? diff / dist
+                                : JPH::Vec3::sZero();
+                            pushLocal = unit * (sum - dist);
+                        }
+                        handled = true;
+                        break;
+                    }
+                    case JPH::EShapeSubType::Capsule: {
+                        const auto* capsule = static_cast<const JPH::CapsuleShape*>(shape);
+                        const float h = capsule->GetHalfHeightOfCylinder();
+                        const JPH::Vec3 c0(0.f, -h, 0.f);
+                        const JPH::Vec3 c1(0.f, h, 0.f);
+                        JPH::Vec3 pm, po;
+                        closestPointsSegmentSegment(pBottom, pTop, c0, c1, pm, po);
+                        const JPH::Vec3 diff = pm - po; // capsule spine point - obstacle spine point
+                        const float dist = diff.Length();
+                        const float sum = capsule->GetRadius() + radius;
+                        if (dist < sum) {
+                            const JPH::Vec3 unit = dist >= kAnalyticEps
+                                ? diff / dist
+                                : JPH::Vec3::sZero();
+                            pushLocal = unit * (sum - dist);
+                        }
+                        handled = true;
+                        break;
+                    }
+                    case JPH::EShapeSubType::Box: {
+                        const auto* box = static_cast<const JPH::BoxShape*>(shape);
+                        pushLocal = capsuleBoxPushOut(pBottom, pTop, radius, box->GetHalfExtent());
+                        handled = true;
+                        break;
+                    }
+                    case JPH::EShapeSubType::ConvexHull: {
+                        const auto* hull = static_cast<const JPH::ConvexHullShape*>(shape);
+                        pushLocal = capsuleConvexPushOut(pBottom, pTop, radius, *hull);
+                        handled = true;
+                        break;
+                    }
+                    default:
+                        break;
+                }
+            } else if (type == JPH::EShapeType::Mesh) {
+                const auto* mesh = static_cast<const JPH::MeshShape*>(shape);
+                pushLocal = capsuleMeshPushOut(pBottom, pTop, radius, *mesh);
+                handled = true;
+            }
+
+            if (!handled) {
+                const JPH::AABox localBounds = shape->GetLocalBounds();
+                const JPH::Vec3 lo = localBounds.mMin;
+                const JPH::Vec3 hi = localBounds.mMax;
+                const JPH::Vec3 p1 = pBottom;
+                const JPH::Vec3 p2 = pTop;
+                struct FaceCandidate { float distance; JPH::Vec3 dir; };
+                const FaceCandidate faces[6] = {
+                    {std::max(p1.GetX(), p2.GetX()) + radius - lo.GetX(), JPH::Vec3(-1.f, 0.f, 0.f)},
+                    {hi.GetX() - std::min(p1.GetX(), p2.GetX()) + radius, JPH::Vec3( 1.f, 0.f, 0.f)},
+                    {std::max(p1.GetY(), p2.GetY()) + radius - lo.GetY(), JPH::Vec3(0.f, -1.f, 0.f)},
+                    {hi.GetY() - std::min(p1.GetY(), p2.GetY()) + radius, JPH::Vec3(0.f,  1.f, 0.f)},
+                    {std::max(p1.GetZ(), p2.GetZ()) + radius - lo.GetZ(), JPH::Vec3(0.f, 0.f, -1.f)},
+                    {hi.GetZ() - std::min(p1.GetZ(), p2.GetZ()) + radius, JPH::Vec3(0.f, 0.f,  1.f)}
+                };
+                float best = std::numeric_limits<float>::max();
+                JPH::Vec3 bestDir = JPH::Vec3::sZero();
+                bool separated = false;
+                for (const FaceCandidate& f : faces) {
+                    if (f.distance <= kAnalyticEps) { separated = true; break; }
+                    if (f.distance < best) {
+                        best = f.distance;
+                        bestDir = f.dir;
+                    }
+                }
+                if (!separated && best < std::numeric_limits<float>::max())
+                    pushLocal = bestDir * best;
+            }
+
+            const float depth = pushLocal.Length();
+            if (depth <= kAnalyticEps) continue;
+            const JPH::Vec3 pushWorld = rot * pushLocal;
+            const float worldDepth = pushWorld.Length();
+            if (worldDepth <= kAnalyticEps) continue;
+            OverlapContact c;
+            c.normal = fromV(pushWorld / worldDepth);
+            c.depth = worldDepth;
+            c.body = id;
             out.push_back(c);
         }
         return out;
@@ -1608,7 +2164,8 @@ namespace physics {
 
     RaycastHit PhysicsWorld::capsuleCast(const core::math::Vector3& from, const core::math::Vector3& to,
                                          float radius, float halfHeight, uint32_t layerMask,
-                                         const std::vector<BodyId>* moverIgnore) const {
+                                         const std::vector<BodyId>* moverIgnore,
+                                         bool useSurfaceNormal, bool collideBackFaces) const {
         RaycastHit out;
         if (!m_ready || radius <= 0.f) return out;
 
@@ -1627,7 +2184,9 @@ namespace physics {
         // its triangles read as back-facing. Ignoring them let the character sweep straight through
         // every mesh collider while plain rays — which the no-settings CastRay overload tests
         // double-sided — still reported the very same bodies.
-        settings.mBackFaceModeTriangles = JPH::EBackFaceMode::CollideWithBackFaces;
+        settings.mBackFaceModeTriangles = collideBackFaces
+            ? JPH::EBackFaceMode::CollideWithBackFaces
+            : JPH::EBackFaceMode::IgnoreBackFaces;
         JPH::ClosestHitCollisionCollector<JPH::CastShapeCollector> collector;
         const MaskObjectLayerFilter objFilter(layerMask);
         const NonTriggerBodyFilter nonTriggerFilter(m_triggerBodies);
@@ -1648,7 +2207,12 @@ namespace physics {
         out.fraction = h.mFraction;
         const JPH::RVec3 cp = h.mContactPointOn2;
         out.point = core::math::Vector3(cp.GetX(), cp.GetY(), cp.GetZ());
-        const JPH::Vec3 n = -h.mPenetrationAxis.NormalizedOr(JPH::Vec3::sAxisZ());
+        JPH::Vec3 n = -h.mPenetrationAxis.NormalizedOr(JPH::Vec3::sAxisZ());
+        if (useSurfaceNormal) {
+            JPH::BodyLockRead lock(m_impl->system.GetBodyLockInterface(), h.mBodyID2);
+            if (lock.Succeeded())
+                n = lock.GetBody().GetWorldSpaceSurfaceNormal(h.mSubShapeID2, cp);
+        }
         out.normal = core::math::Vector3(n.GetX(), n.GetY(), n.GetZ());
         out.body = h.mBodyID2.GetIndexAndSequenceNumber();
         return out;

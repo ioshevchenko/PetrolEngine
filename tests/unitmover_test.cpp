@@ -1,4 +1,4 @@
-// <movers> parsing. The numbers here are the real values from the mover fixture; all
+﻿// <movers> parsing. The numbers here are the real values from the mover fixture; all
 // mover-declaring units in the corpus carry byte-identical values.
 // size.x is the DIAMETER and size.z the FULL height.
 #include "test_main.hpp"
@@ -7,7 +7,6 @@
 #include "core/Math/Hash64.hpp"
 
 #include "core/Idstring.hpp"
-#include "physics/CharacterMover.hpp"
 
 #include <cmath>
 #include <string>

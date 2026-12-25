@@ -61,6 +61,16 @@ internal static unsafe class Native
     private static delegate* unmanaged[Cdecl]<Vec3, Vec3, float, ulong*, Vec3*, Vec3*, float*, uint*, int> RaycastNative;
     private static delegate* unmanaged[Cdecl]<Vec3, Vec3, float, NativeRaycastHit*, int, int> RaycastAllNative;
     private static delegate* unmanaged[Cdecl]<Vec3, Vec3, Quat*, ulong*, int, int> OverlapBoxNative;
+    private static delegate* unmanaged[Cdecl]<Vec3, float, float, ulong> CreateCharacterControllerNative;
+    private static delegate* unmanaged[Cdecl]<ulong, void> DestroyCharacterControllerNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3, void> CharacterControllerSetPositionNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3> CharacterControllerGetPositionNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3, void> CharacterControllerSetVelocityNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3> CharacterControllerGetVelocityNative;
+    private static delegate* unmanaged[Cdecl]<ulong, int> CharacterControllerIsOnGroundNative;
+    private static delegate* unmanaged[Cdecl]<ulong, Vec3> CharacterControllerGetGroundNormalNative;
+    private static delegate* unmanaged[Cdecl]<ulong, float, void> CharacterControllerMoveNative;
+    private static delegate* unmanaged[Cdecl]<ulong, float, float, int> CharacterControllerSetSizeNative;
     private static delegate* unmanaged[Cdecl]<uint, ulong> ResolveBodyHandleNative;
     private static delegate* unmanaged[Cdecl]<ulong, Vec3, Quat*, float, void> MoveKinematicNative;
     private static delegate* unmanaged[Cdecl]<ulong, Vec3> GetPositionNative;
@@ -182,6 +192,11 @@ internal static unsafe class Native
         GetSceneInstancePropertyFloatNative != null && GetSceneInstancePropertyStringNative != null &&
         GetSceneInstancePropertyVec3Native != null && GetSceneInstancePropertyEntityNative != null &&
         RaycastNative != null && RaycastAllNative != null && OverlapBoxNative != null &&
+        CreateCharacterControllerNative != null && DestroyCharacterControllerNative != null &&
+        CharacterControllerSetPositionNative != null && CharacterControllerGetPositionNative != null &&
+        CharacterControllerSetVelocityNative != null && CharacterControllerGetVelocityNative != null &&
+        CharacterControllerIsOnGroundNative != null && CharacterControllerGetGroundNormalNative != null &&
+        CharacterControllerMoveNative != null && CharacterControllerSetSizeNative != null &&
         ResolveBodyHandleNative != null && MoveKinematicNative != null &&
         GetPositionNative != null && SetPositionNative != null &&
         GetParentNative != null && SetParentNative != null &&
@@ -397,6 +412,29 @@ internal static unsafe class Native
     }
 
     internal static ulong ResolveBodyHandle(uint bodyId) => ResolveBodyHandleNative(bodyId);
+
+    internal static ulong CreateCharacterController(Vec3 position, float radius, float height) =>
+        CreateCharacterControllerNative(position, radius, height);
+    internal static void DestroyCharacterController(ulong handle)
+    {
+        if (handle != 0) DestroyCharacterControllerNative(handle);
+    }
+    internal static void CharacterControllerSetPosition(ulong handle, Vec3 position) =>
+        CharacterControllerSetPositionNative(handle, position);
+    internal static Vec3 CharacterControllerGetPosition(ulong handle) =>
+        CharacterControllerGetPositionNative(handle);
+    internal static void CharacterControllerSetVelocity(ulong handle, Vec3 velocity) =>
+        CharacterControllerSetVelocityNative(handle, velocity);
+    internal static Vec3 CharacterControllerGetVelocity(ulong handle) =>
+        CharacterControllerGetVelocityNative(handle);
+    internal static bool CharacterControllerIsOnGround(ulong handle) =>
+        CharacterControllerIsOnGroundNative(handle) != 0;
+    internal static Vec3 CharacterControllerGetGroundNormal(ulong handle) =>
+        CharacterControllerGetGroundNormalNative(handle);
+    internal static void CharacterControllerMove(ulong handle, float dt) =>
+        CharacterControllerMoveNative(handle, dt);
+    internal static bool CharacterControllerSetSize(ulong handle, float radius, float height) =>
+        CharacterControllerSetSizeNative(handle, radius, height) != 0;
 
     internal static unsafe void MoveKinematic(ulong handle, Vec3 targetPosition, Quat targetRotation, float dt)
     {

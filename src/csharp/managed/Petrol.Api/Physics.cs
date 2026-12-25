@@ -56,6 +56,87 @@ public static class Physics
         }
         return result;
     }
+
+    public static CharacterController CreateCharacterController(Vec3 position, float radius = 30f, float height = 165f)
+    {
+        if (!float.IsFinite(position.X) || !float.IsFinite(position.Y) || !float.IsFinite(position.Z))
+            position = default;
+        if (!float.IsFinite(radius) || radius <= 0f) radius = 30f;
+        if (!float.IsFinite(height) || height <= 0f) height = 165f;
+        var handle = Native.CreateCharacterController(position, radius, height);
+        return new CharacterController(handle);
+    }
+
+    public static CharacterController CreateCharacterController(float radius = 30f, float height = 165f) =>
+        CreateCharacterController(default, radius, height);
+}
+
+// Handle-based Jolt CharacterVirtual wrapper. Position is at the feet.
+public sealed class CharacterController : IDisposable
+{
+    private ulong _handle;
+
+    internal CharacterController(ulong handle) => _handle = handle;
+
+    public CharacterController() : this(default, 30f, 165f) { }
+
+    public CharacterController(Vec3 position, float radius = 30f, float height = 165f)
+    {
+        if (!IsFinite(position)) position = default;
+        if (!float.IsFinite(radius) || radius <= 0f) radius = 30f;
+        if (!float.IsFinite(height) || height <= 0f) height = 165f;
+        _handle = Native.CreateCharacterController(position, radius, height);
+    }
+
+    public bool IsValid => _handle != 0;
+
+    public Vec3 Position
+    {
+        get => _handle == 0 ? default : Native.CharacterControllerGetPosition(_handle);
+        set
+        {
+            if (_handle == 0 || !IsFinite(value)) return;
+            Native.CharacterControllerSetPosition(_handle, value);
+        }
+    }
+
+    public Vec3 Velocity
+    {
+        get => _handle == 0 ? default : Native.CharacterControllerGetVelocity(_handle);
+        set
+        {
+            if (_handle == 0 || !IsFinite(value)) return;
+            Native.CharacterControllerSetVelocity(_handle, value);
+        }
+    }
+
+    public bool IsOnGround => _handle != 0 && Native.CharacterControllerIsOnGround(_handle);
+    public Vec3 GroundNormal => _handle == 0 ? new Vec3(0f, 0f, 1f)
+                                             : Native.CharacterControllerGetGroundNormal(_handle);
+
+    public void Move(float dt)
+    {
+        if (_handle == 0 || !float.IsFinite(dt) || dt <= 0f) return;
+        Native.CharacterControllerMove(_handle, dt);
+    }
+
+    public bool SetSize(float radius, float height)
+    {
+        if (_handle == 0 || !float.IsFinite(radius) || !float.IsFinite(height) ||
+            radius <= 0f || height <= 0f)
+            return false;
+        return Native.CharacterControllerSetSize(_handle, radius, height);
+    }
+
+    public void Dispose()
+    {
+        var handle = _handle;
+        _handle = 0;
+        if (handle != 0) Native.DestroyCharacterController(handle);
+    }
+
+    private static bool IsFinite(Vec3 v) =>
+        float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);
 }
 
 // Fluent ray-query entry point: Physics.Trace.Ray(from, to).WithAnyTags(...).Run().

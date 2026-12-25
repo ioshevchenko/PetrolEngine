@@ -991,10 +991,23 @@ namespace core {
                                 collider.angularDamping >= 0.f ? collider.angularDamping
                                                                : defaults.angularDamping);
                         }
-                        if (collider.givesStandingVelocity)
-                            phys.setBodyGivesStandingVelocity(bodyId, true);
-                        if (collider.takesMoverForce)
-                            phys.setBodyTakesMoverForce(bodyId, true);
+                        if (collider.moverCallback) {
+                            // Callback movers resolve penetration themselves; the body must not be
+                            // pushed, carried or treated as a mover-force target.
+                            phys.setBodyMoverDepenetrationEnabled(bodyId, false);
+                            phys.setBodyTakesMoverForce(bodyId, false);
+                            phys.setBodyGivesStandingVelocity(bodyId, false);
+                            phys.setBodyMoverContactForce(bodyId, false);
+                        } else {
+                            if (collider.givesStandingVelocity)
+                                phys.setBodyGivesStandingVelocity(bodyId, true);
+                            if (collider.pushedByMover)
+                                phys.setBodyTakesMoverForce(bodyId, true);
+                            if (collider.takesMoverForce)
+                                phys.setBodyMoverContactForce(bodyId, true);
+                            if (collider.kickVelocity > 0.f)
+                                phys.setBodyMoverKickVelocity(bodyId, collider.kickVelocity);
+                        }
                     }
 
                     unit->addPhysicsBody(collider.name.raw_hash(), bodyName, bodyId,

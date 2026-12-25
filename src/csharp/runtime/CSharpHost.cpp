@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -28,6 +29,8 @@
 #include "engine/ManagedSceneRuntime.hpp"
 #include "input/KeyboardController.hpp"
 #include "input/InputSystem.hpp"
+#include "physics/CharacterController.hpp"
+#include "physics/PhysicsWorld.hpp"
 #include "world/Scene.hpp"
 #include "world/SceneAsset.hpp"
 #include "world/SceneAssetLoader.hpp"
@@ -93,6 +96,17 @@ namespace csharp {
 
         std::atomic<uint64_t> g_nextSceneInstanceToken{1};
         std::string g_lastSceneInstanceError;
+
+        struct CharacterControllerStore {
+            std::mutex mutex;
+            std::unordered_map<uint64_t, std::unique_ptr<physics::CharacterController>> controllers;
+            uint64_t next = 1;
+        };
+
+        CharacterControllerStore& characterControllers() {
+            static auto* store = new CharacterControllerStore();
+            return *store;
+        }
 
         constexpr int MaxPrefabDepth = 16;
 
@@ -767,6 +781,103 @@ namespace csharp {
                     }
                     return copyToBuffer(std::span<const uint64_t>(handles), output, capacity);
                 });
+            });
+            add("CreateCharacterControllerNative", [](Vec3 position, float radius, float height) -> uint64_t {
+                return nativeCall([&](State&) -> uint64_t {
+                    if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+                        !std::isfinite(position.z))
+                        return 0;
+                    physics::CharacterControllerOptions options;
+                    if (std::isfinite(radius) && radius > 0.f) options.radius = radius;
+                    if (std::isfinite(height) && height > 0.f) options.height = height;
+                    auto controller = std::make_unique<physics::CharacterController>(options);
+                    controller->setPosition({position.x, position.y, position.z});
+                    auto& store = characterControllers();
+                    std::lock_guard lock(store.mutex);
+                    const uint64_t handle = store.next++;
+                    store.controllers.emplace(handle, std::move(controller));
+                    return handle;
+                });
+            });
+            add("DestroyCharacterControllerNative", [](uint64_t handle) {
+                if (handle == 0) return;
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                store.controllers.erase(handle);
+            });
+            add("CharacterControllerSetPositionNative", [](uint64_t handle, Vec3 position) {
+                if (!std::isfinite(position.x) || !std::isfinite(position.y) ||
+                    !std::isfinite(position.z))
+                    return;
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                if (const auto it = store.controllers.find(handle); it != store.controllers.end())
+                    it->second->setPosition({position.x, position.y, position.z});
+            });
+            add("CharacterControllerGetPositionNative", [](uint64_t handle) -> Vec3 {
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                if (const auto it = store.controllers.find(handle); it != store.controllers.end()) {
+                    const auto p = it->second->position();
+                    return {p.x, p.y, p.z};
+                }
+                return {};
+            });
+            add("CharacterControllerSetVelocityNative", [](uint64_t handle, Vec3 velocity) {
+                if (!std::isfinite(velocity.x) || !std::isfinite(velocity.y) ||
+                    !std::isfinite(velocity.z))
+                    return;
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                if (const auto it = store.controllers.find(handle); it != store.controllers.end())
+                    it->second->setVelocity({velocity.x, velocity.y, velocity.z});
+            });
+            add("CharacterControllerGetVelocityNative", [](uint64_t handle) -> Vec3 {
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                if (const auto it = store.controllers.find(handle); it != store.controllers.end()) {
+                    const auto v = it->second->velocity();
+                    return {v.x, v.y, v.z};
+                }
+                return {};
+            });
+            add("CharacterControllerIsOnGroundNative", [](uint64_t handle) -> int32_t {
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                if (const auto it = store.controllers.find(handle); it != store.controllers.end())
+                    return it->second->grounded() ? 1 : 0;
+                return 0;
+            });
+            add("CharacterControllerGetGroundNormalNative", [](uint64_t handle) -> Vec3 {
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                if (const auto it = store.controllers.find(handle); it != store.controllers.end()) {
+                    const auto n = it->second->groundNormal();
+                    return {n.x, n.y, n.z};
+                }
+                return {0.f, 0.f, 1.f};
+            });
+            add("CharacterControllerMoveNative", [](uint64_t handle, float dt) {
+                if (!(dt > 0.f) || !std::isfinite(dt)) return;
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                const auto it = store.controllers.find(handle);
+                if (it == store.controllers.end()) return;
+                auto& controller = *it->second;
+                auto& phys = physics::PhysicsWorld::instance();
+                const auto gravity = phys.ready() ? phys.gravity()
+                                                   : core::math::Vector3{0.f, 0.f, -981.f};
+                controller.step(dt, controller.velocity(), gravity);
+            });
+            add("CharacterControllerSetSizeNative", [](uint64_t handle, float radius, float height) -> int32_t {
+                if (!(radius > 0.f) || !(height > 0.f) ||
+                    !std::isfinite(radius) || !std::isfinite(height))
+                    return 0;
+                auto& store = characterControllers();
+                std::lock_guard lock(store.mutex);
+                if (const auto it = store.controllers.find(handle); it != store.controllers.end())
+                    return it->second->setSize(radius, height) ? 1 : 0;
+                return 0;
             });
             add("ResolveBodyHandleNative", [](uint32_t bodyId) -> uint64_t {
                 return nativeCall([&](State& state) -> uint64_t {
